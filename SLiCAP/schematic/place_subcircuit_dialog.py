@@ -74,7 +74,8 @@ class _SymbolPreview(QWidget):
         if self._sym.show_pinnames:
             draw_subckt_pin_names(p, self._sym.nodes, self._sym.pins,
                                   style=display_style(default_style()),
-                                  box=self._sym.pin_box)
+                                  box=self._sym.pin_box,
+                                  only=self._sym.pinnames_shown)
         p.end()
 
 

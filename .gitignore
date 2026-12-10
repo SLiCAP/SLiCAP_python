@@ -19,6 +19,8 @@ SLiCAP/files/kicad/*.bak
 lib/
 # ... but the manual's subcircuit packages live in docs/API/lib/
 !docs/API/lib/
+# ... and the library files that ship with the package
+!SLiCAP/files/lib/
 docs/API/cir/*.sp
 docs/API/cir/*.raw
 docs/API/cir/*.pkl

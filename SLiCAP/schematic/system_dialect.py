@@ -18,6 +18,7 @@ public editor reaches this module through ``dialects.SYSTEM`` only when
 """
 
 import ast
+import re
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -78,7 +79,8 @@ def properties_extra(item, panel=None):
     10.3.8): the button "Design..." that opens the design dialog on the
     file of its design, and the descent into the schematic of the
     circuit the design was made from, which the symbol records. The
-    block has no parameters: the design is the file. The model is the
+    design is the file, not a parameter; the block parameters are those
+    of ``filter_params`` (x0, Specs 20.4). The model is the
     design and is fixed: Design... changes it (Anton, 2026-11-19: a
     model typed as XT1 on an XT3 block named a design that did not
     exist, and the next load set it back). None for every other block."""
@@ -217,17 +219,20 @@ def clock_annotations(components, wires) -> dict:
 
 def _needs_run(components, flat) -> bool:
     """Whether the one-diagram view cannot compute the clock tree, so the
-    labels come from a run (Specs 10.4.9): a value of f_ref, m, d or
-    phase in parameters, which the engine resolves; or a hierarchical
-    block, whose child diagram holds the clocked functions and so the
-    domains, the master tick and the hyperperiod (Anton, 2026-11-20:
-    "only back annotation of the timing is missing" on a sheet of three
-    blocks, which showed the provisional values of an empty tree)."""
+    labels come from a run (Specs 10.4.9).
+
+    Three cases. The reference frequency is not one the sheet can read:
+    the block on the clock's input f is not a constant, or its value is
+    an expression in the sheet's parameters, which the engine resolves
+    (``system_script.nominal_frequency``). A value of m, d or phase is
+    such an expression. Or the sheet holds a hierarchical block, whose
+    child diagram holds the clocked functions and so the domains, the
+    master tick and the hyperperiod (Anton, 2026-11-20: "only back
+    annotation of the timing is missing" on a sheet of three blocks,
+    which showed the provisional values of an empty tree)."""
     from . import system_script
-    from .system_script import BLOCK_PREFIX, DRIVEN_CLOCK
-    if any(b.comp.symbol_name == DRIVEN_CLOCK for b in flat.clocks):
-        return True                      # the frequency is a signal: a run knows it
-    if any(system_script._is_expression(b.params.get("f_ref")) for b in flat.clocks):
+    from .system_script import BLOCK_PREFIX
+    if flat.clocks and system_script.nominal_frequency(flat) is None:
         return True
     if any(system_script._is_expression(b.params.get(key))
            for b in flat.nodes for key in ("m", "d", "phase")):
@@ -244,6 +249,31 @@ def run_clocks(root, stem):
     "clocks": {node: {"frequency", "period", "phase"}}}``, or None
     without such a run. The record (6.9.3) is read as the manifest
     stores a record: one entry per node with its fields as children."""
+    attrs = run_attributes(root, stem, "clocks")
+    if attrs is None:
+        return None
+    try:
+        clocks = {node: {key: fields.get(key) for key in
+                         ("frequency", "period", "phase")}
+                  for node, fields in run_entries(attrs, "clocks").items()}
+        return {"master_tick": float(attrs["master_tick"]["value"]),
+                "hyperperiod": int(float(attrs["hyperperiod"]["value"])),
+                "clocks": clocks}
+    except (KeyError, ValueError, TypeError):
+        return None
+
+
+def run_attributes(root, stem, field):
+    """The attributes of the most recent run of the diagram *stem* that
+    carries *field*, from the Design data manifest: ``{name: attribute}``
+    of a system result whose script is that diagram, or None without
+    such a run.
+
+    The engine is the one place that resolves a clock tree (Specs
+    10.4.9) and the properties of a net (Specs 18.12.3), so the editor
+    reads both back from the run instead of deriving them a second time
+    (Anton, 2026-11-28). ONE scan of the manifest serves both.
+    """
     from .design_data import read_manifest
     manifest = read_manifest(project.folder("results", root))
     sections = sorted((manifest.get("sections") or {}).values(),
@@ -254,23 +284,89 @@ def run_clocks(root, stem):
                 continue
             attrs = {a.get("name"): a for a in var.get("attributes", [])}
             script = str(attrs.get("script", {}).get("value", ""))
-            if Path(script).stem != stem or "clocks" not in attrs:
-                continue
-            try:
-                clocks = {}
-                for node in attrs["clocks"].get("attributes", []):
-                    fields = {f.get("name"): f for f in node.get("attributes", [])}
-                    clocks[node["name"]] = {
-                        key: (float(fields[key]["value"])
-                              if key in fields and fields[key].get("kind") == "number"
-                              else None)
-                        for key in ("frequency", "period", "phase")}
-                return {"master_tick": float(attrs["master_tick"]["value"]),
-                        "hyperperiod": int(float(attrs["hyperperiod"]["value"])),
-                        "clocks": clocks}
-            except (KeyError, ValueError, TypeError):
-                return None
+            if Path(script).stem == stem and field in attrs:
+                return attrs
     return None
+
+
+def run_entries(attrs, field):
+    """The nested record *field* of *attrs* (``run_attributes``) as
+    ``{name: {field: value}}``: one entry per node or net with its
+    fields as children, a number as a float."""
+    out = {}
+    for entry in (attrs[field].get("attributes", []) if attrs else []):
+        fields = {}
+        for f in entry.get("attributes", []):
+            value = f.get("value")
+            if f.get("kind") == "number":
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    value = None
+            fields[f.get("name")] = value
+        out[entry.get("name")] = fields
+    return out
+
+
+def net_properties(components, wires, wire) -> dict:
+    """The properties of the net of *wire* (Specs 18.12), for the net
+    dialog: ``{"driver", "type", "rate", "slope", "range", "ran"}``.
+
+    The data type comes from the DRIVING OUTPUT, which the symbol gives,
+    so it is there while drawing. The rate, the slope and the range are
+    RESOLVED by the engine from the wires, so they come from the most
+    recent run of the sheet, as the clock labels take their values
+    (Specs 10.4.9; Anton, 2026-11-28: deriving them a second time in the
+    editor was the alternative and was REJECTED, one resolution).
+    *ran* is False when no run of this sheet has them, and the dialog
+    shows the resolved fields as unknown.
+    """
+    from . import system_script
+    from .connectivity import resolve_nets, _rpt
+    from .netlist import NetlistError
+    out = {"driver": None, "type": None, "rate": None, "slope": None,
+           "range": None, "ran": False}
+    if not components or not getattr(wire, "points", None):
+        return out
+    root = _project_root_of(components)
+    try:
+        flat = system_script.flatten(components, wires, root, descend=False)
+    except NetlistError:                  # a net with two names: no view
+        return out
+    net = resolve_nets(components, wires).get(_rpt(wire.points[0]))
+    if net is None:
+        return out
+    for b in flat.functions:
+        for pin, pin_net in b.nets.items():
+            if (pin_net == net and b.symbol.pin_dirs.get(pin) == "out"
+                    and b.symbol.pin_types.get(pin) != symbols.CLOCK_TYPE):
+                out["driver"] = "%s.%s" % (b.name, pin)
+                out["type"] = b.symbol.pin_types.get(pin)
+    if out["driver"] is None:
+        return out
+    scene = components[0].scene()
+    path = getattr(scene, "file_path", None)
+    attrs = run_attributes(root, Path(path).stem, "nets") if path else None
+    rec = run_entries(attrs, "nets").get(out["driver"])
+    if not rec:
+        return out
+    out["ran"] = True
+    out["type"] = rec.get("type") or out["type"]
+    out["rate"] = rec.get("rate") or ""
+    out["slope"] = str(rec.get("slope")).lower() in ("true", "1", "1.0", "yes")
+    if rec.get("min") is not None and rec.get("max") is not None:
+        out["range"] = "%s .. %s" % (_num(rec["min"]), _num(rec["max"]))
+    return out
+
+
+def _num(value):
+    """A range limit as the dialog shows it: an integer without its
+    decimal point."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return "%d" % number if number == int(number) else "%g" % number
 
 
 def _run_labels(out, flat, record):
@@ -343,18 +439,33 @@ def after_load(panel) -> list:
              if isinstance(i, ComponentItem)
              and (i.prefix in symbols.BLOCK_PREFIXES
                   or i.prefix == BLOCK_PREFIX           # a hierarchical block
-                  or i.symbol_name in system_script.CLOCKS + (system_script.CLOCK_NODE,))]
+                  or i.symbol_name in system_script.CLOCKS
+                  + (system_script.CLOCK_NODE,))]
     if not comps:
         return []
     classes = {c.__name__: c for c in symbols.builtin_classes()}
     classes.update({c.__name__: c for c in symbols.project_classes(root)[0]})
     done, dropped, moved, reported = [], [], [], []
+    _report_old_clock(panel, reported)
     for name in sorted({c.symbol_name for c in comps}):
         sym = panel._library.symbol(name)
         if sym is None:
             continue
         new = None
         if symbols.is_design_block(sym):
+            if list(sym.params) != [k for k, _ in symbols.filter_params()]:
+                # the block parameters of a filter changed (x0, Specs 20.4):
+                # the symbol is rewritten from its own pins, description and
+                # schematic; nothing runs on load (10.3.2)
+                new = panel.adopt_symbol(name, symbols.filter_symbol_svg(
+                    name, symbols.design_controls(sym), sym.description,
+                    sym.schematic))
+                if new is not None:
+                    for comp in comps:
+                        if comp.symbol_name == name:
+                            _take_design_symbol(comp, new)
+                    done.append(name)
+                continue
             for comp in comps:
                 if comp.symbol_name == name and comp.model != sym.model:
                     _take_design_symbol(comp, sym)     # a block migrated before 2026-11-19
@@ -375,12 +486,18 @@ def after_load(panel) -> list:
         elif (name in symbols.FIXED_SYMBOLS.values()
               or name in system_script.CLOCKS + (system_script.CLOCK_NODE,)):
             # a fixed symbol of a class, or a clock symbol of the system
-            # library (2026-11-20: CLK had the input f for a day, which went
-            # to the symbol CLKF of its own)
+            # library (2026-12-01: the timing-error pin moved to the left
+            # side and became te, Specs 18.13.3). These symbols are the
+            # TOOL's, so a frozen copy that no longer matches the library
+            # is replaced. THE PIN LIST ALONE was the test until
+            # 2026-12-01 and was REPLACED: the clock lost its parameter
+            # f_ref without losing a pin, so the file kept the old
+            # declaration and the editor repeated its line on every load.
             from .symbol_library import build_library, NO_BUNDLE
             fresh = build_library(panel._current_path, sch_type="system",
                                   overlay=NO_BUNDLE).symbol(name)
-            if fresh is not None and list(fresh.nodes) != list(sym.nodes):
+            if fresh is not None and (list(fresh.nodes) != list(sym.nodes)
+                                      or list(fresh.params) != list(sym.params)):
                 panel._library.update_symbols(
                     build_library(panel._current_path, sch_type="system",
                                   overlay=NO_BUNDLE), [name])
@@ -400,7 +517,9 @@ def after_load(panel) -> list:
         done.append(name)
     if done or moved or reported:
         panel._scene._sync_junctions()
-        panel._dirty = bool(done or moved)
+        # the report of a migrated file (_report_old_clock) has set
+        # the flag itself. This line must not clear it
+        panel._dirty = panel._dirty or bool(done or moved)
         text = ""
         if done:
             text = ("The declaration of %s changed. The symbols were regenerated; "
@@ -416,6 +535,52 @@ def after_load(panel) -> list:
                      "sheet (System > Library...): %s. Save." % ", ".join(moved))
         QMessageBox.information(panel, "Symbols regenerated", text.strip())
     return done + [m.split(" -> ")[0] for m in moved]
+
+
+def _report_old_clock(panel, reported) -> None:
+    """One line for the user per change the loader made to the clock
+    symbol of this diagram (Specs 15.1.1).
+
+    The driven clock symbol CLKF is mapped to the one CLK symbol
+    (``schematic_data._SYMBOL_NAME_MIGRATION``). The frequency input f
+    and the clock output kept their place, so those wires are intact.
+    The timing error moved to the pin te on the left, so a wire on it
+    is lost, and that is what the user has to see.
+
+    The parameter f_ref is dropped from the clock
+    (``schematic_data._SYMBOL_PARAMS_REMOVED``). The frequency is the
+    signal on the input f, so the diagram needs a constant on that pin
+    before it runs.
+
+    The frozen symbol bundle of the file is the record of what the
+    diagram was drawn with. Saving rewrites it, so each line is shown
+    once. A MIGRATION IN after_load, rewriting the clock here, was built
+    first and was REPLACED the same day (2026-12-01): the netlist
+    generator and the export load the file without this editor, so the
+    change belongs to the loader."""
+    path = getattr(panel, "_current_path", None)
+    if not path:
+        return
+    try:
+        text = Path(str(path) + ".symbols").read_text(encoding="utf-8")
+    except OSError:
+        return
+    from . import system_script
+    if 'id="%s"' % system_script.OLD_DRIVEN_CLOCK in text:
+        panel._dirty = True              # the file still holds the old symbol
+        reported.append(
+            "This diagram was drawn with the driven clock symbol (CLKF), which "
+            "is now the one clock symbol (CLK). The frequency and the clock "
+            "output kept their place. The timing error is the pin te on the "
+            "left: wire it again if it was wired, and save.")
+    if re.search(r'data-params="[^"]*\bf_ref\b', text):
+        # the DECLARATION, not the word: the comment on the symbol records
+        # that f_ref was removed and would match a plain search
+        panel._dirty = True
+        reported.append(
+            "The reference clock no longer carries f_ref. Its frequency is the "
+            "signal on its input f. Place a constant (CONST, prefix K), give "
+            "it the frequency in Hz, wire it to f, and save.")
 
 
 def _refresh_block_symbol(panel, root, name, sym, reported):
@@ -447,12 +612,17 @@ def _take_design_symbol(comp, sym) -> None:
     """Give the block *comp* the regenerated symbol *sym* of its design:
     the artwork and pins, the model label, which is the design's name
     (the symbol's model; the old form set it to "Filter" and hid it,
-    Anton, 2026-11-19: "can't we put the variable name there"), and no
-    parameters (the design is the library file)."""
+    Anton, 2026-11-19: "can't we put the variable name there"), and the
+    block parameters of the symbol (``filter_params``, Specs 20.4): a
+    value the block has is kept, a new one takes its default. The design
+    itself is the library file, not a parameter."""
+    old = dict(comp.params)
     comp.reload_symbol(sym)
     comp.model = sym.model
     comp.prop_display["model"] = (sym.model_show, False)
-    comp.params = {k: v for k, v in comp.params.items() if k.startswith("_")}
+    comp.params = {k: v for k, v in old.items() if k.startswith("_")}
+    for key in sym.params:
+        comp.params[key] = old.get(key, sym.param_defaults.get(key, ""))
     comp.update_labels()
 
 
@@ -554,6 +724,19 @@ def add_instr_menu(panel, bar):
                    "or edit one in place: the run length and the signals to store")
     act.triggered.connect(lambda: _on_system_run(panel))
     menu.addAction(act)
+    act = QAction("Create / edit s&pectrum…", panel)
+    act.setToolTip("Add  SP = sl.makeSpectrum(R.dataset(...), [...])  to the "
+                   "instruction file, or edit one in place: the spectrum of "
+                   "the stored signals of one clock domain, a source for "
+                   "Create / Edit Traces")
+    act.triggered.connect(lambda: _on_spectrum(panel))
+    menu.addAction(act)
+    act = QAction("Create / edit &averaged spectrum…", panel)
+    act.setToolTip("Add  SP = sl.runSpectrum(...)  to the instruction file, or "
+                   "edit one in place: the system is run several times and the "
+                   "spectral density is the mean of the runs")
+    act.triggered.connect(lambda: _on_averaged_spectrum(panel))
+    menu.addAction(act)
     act = QAction("Make &filter…", panel)
     act.setToolTip('Add  FLT1 = sl.makeFilter("lib/<design>.py", ...)  to the '
                    "instruction file: the filter for one sample period and one "
@@ -617,6 +800,46 @@ def _on_make_filter(panel) -> None:
                   % dlg._name.text().strip())
 
 
+def _on_spectrum(panel) -> None:
+    """Instruction -> Create / edit spectrum…: ``SP1 =
+    sl.makeSpectrum(R1.dataset("ref"), [...])``, one frequency-domain
+    dataset from the stored signals of one clock domain (Specs 17.11.5).
+    The Traces dialog then offers its signals on a frequency axis.
+
+    The clock domain of a signal is known only after a run, as it is for
+    the Traces dialog, so without a run the entry says what to do first
+    (the rule of 2026-08-01: a signal can only exist after a run)."""
+    import SLiCAP.SLiCAPconfigure as ini
+    from .spectrum_dialog import SpectrumDialog, system_runs
+    title = "Spectrum"
+    if panel._main_win is None or not _instructions_parse(panel, title):
+        return
+    editor = panel._main_win._instr_editor
+    try:
+        from .design_data import read_manifest, manifest_section
+        section = manifest_section(read_manifest(ini.results_path),
+                                   panel._main_win._instr_source_name())
+    except Exception:
+        section = {}
+    stem = panel._current_path.stem if panel._current_path else ""
+    text = editor.text()
+    if not system_runs(text, section, stem):
+        QMessageBox.information(
+            panel, title,
+            "No run of this diagram has stored signals yet.\n\n"
+            "The clock domain of a signal follows from the run, so run the "
+            "instruction file once; then the spectrum can be composed.")
+        return
+    dlg = SpectrumDialog(text, section, panel, stem=stem)
+    if not dlg.exec():
+        return
+    if editor.put_dialog_result(dlg, panel):
+        editor.show()
+        editor.raise_()
+        panel._status("Spectrum %s added to the instruction file."
+                      % dlg._name.text().strip())
+
+
 def _instructions_parse(panel, title) -> bool:
     """True when the instruction file parses; else say where it does not.
     The instruction entries read the file: unparsed, it shows no
@@ -665,9 +888,17 @@ def _on_create_run_script(panel) -> None:
     panel._status("Run-script step added to the instruction file.")
 
 
+def _on_averaged_spectrum(panel) -> None:
+    """Instruction -> Create / edit averaged spectrum…: ``SP1 =
+    sl.runSpectrum("<stem>", [...], ...)``."""
+    from .averaged_spectrum_dialog import AveragedSpectrumDialog
+    _on_system_run(panel, AveragedSpectrumDialog)
+
+
 def _first_run_position(text, stem):
     """The character position of the first top-level statement that runs
-    the diagram *stem* (``NAME = sl.runSystem("<stem>", ...)``), or None."""
+    the diagram *stem* (``NAME = sl.runSystem("<stem>", ...)`` or
+    ``sl.runSpectrum``), or None."""
     import ast
     from .instr_file import _char_offset
     try:
@@ -677,7 +908,7 @@ def _first_run_position(text, stem):
     for stmt in tree.body:
         call = getattr(stmt, "value", None)
         if (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
-                and call.func.attr == "runSystem" and call.args
+                and call.func.attr in ("runSystem", "runSpectrum") and call.args
                 and isinstance(call.args[0], ast.Constant)
                 and Path(str(call.args[0].value)).stem == stem):
             return _char_offset(text, stmt.lineno, stmt.col_offset)
@@ -703,7 +934,11 @@ def _require_run_script(panel) -> bool:
     return False
 
 
-def _on_system_run(panel) -> None:
+def _on_system_run(panel, dialog_class=None) -> None:
+    """Open the dialog of a run instruction, the system run or a subclass of
+    it, and write its statement into the instruction file."""
+    dialog_class = dialog_class or SystemRunDialog
+    title = dialog_class.TITLE
     if not panel._current_path or not panel._save_before_instruction():
         return
     if not _require_run_script(panel):
@@ -717,10 +952,10 @@ def _on_system_run(panel) -> None:
     try:
         signals = system_script.signal_names(comps, wires, _project_root(panel))
     except NetlistError as exc:
-        QMessageBox.critical(panel, "System run",
+        QMessageBox.critical(panel, title,
                              "The diagram cannot be run:\n\n" + "\n".join(exc.errors))
         return
-    prev = getattr(panel, "_system_run_dlg", None)
+    prev = getattr(panel, dialog_class.PANEL_ATTRIBUTE, None)
     if prev is not None and prev.isVisible():
         prev.raise_()
         prev.activateWindow()
@@ -732,7 +967,7 @@ def _on_system_run(panel) -> None:
     sheet = system_script.sheet_params([i for i in items if isinstance(i, ParameterItem)])
     import SLiCAP.SLiCAPconfigure as ini
     from . import app_prefs
-    dlg = SystemRunDialog(panel._current_path.stem, signals, existing, panel,
+    dlg = dialog_class(panel._current_path.stem, signals, existing, panel,
                           sheet_params=sheet, csv_dir=ini.csv_path,
                           preset=app_prefs.get_pardefs_preset())
     dlg.setModal(False)
@@ -745,7 +980,7 @@ def _on_system_run(panel) -> None:
         stem = panel._current_path.stem
 
         def refuse(why):
-            QMessageBox.warning(panel, "System run", why + ": nothing was changed.")
+            QMessageBox.warning(panel, title, why + ": nothing was changed.")
 
         # Everything is checked against the file as it is NOW (the dialog is
         # non-modal), and BEFORE anything is written: a refusal leaves the
@@ -774,7 +1009,7 @@ def _on_system_run(panel) -> None:
         # diagram's run, unchanged since the dialog opened; otherwise
         # nothing changes: appending would give the double run, and another
         # statement of that name would be lost.
-        now = _run_of(text, name, stem)
+        now = _run_of(text, name, stem, dialog_class.FUNC)
         if now is None:
             refuse("%s is no longer a run of %s in the instruction file" % (name, stem))
             return
@@ -788,25 +1023,25 @@ def _on_system_run(panel) -> None:
             return
         placement = place(text, dlg.generated_snippet(text), [name])
         if placement.problems:
-            QMessageBox.warning(panel, "System run", placement.problems[0]
+            QMessageBox.warning(panel, title, placement.problems[0]
                                 + "\n\nNothing was changed.")
             return
         editor.put(placement)
 
     dlg.accepted.connect(_accept)
-    dlg.finished.connect(lambda *_: setattr(panel, "_system_run_dlg", None))
-    panel._system_run_dlg = dlg
+    dlg.finished.connect(lambda *_: setattr(panel, dialog_class.PANEL_ATTRIBUTE, None))
+    setattr(panel, dialog_class.PANEL_ATTRIBUTE, dlg)
     dlg.show()
     dlg.raise_()
     dlg.activateWindow()
 
 
-def _run_of(text, name, stem):
+def _run_of(text, name, stem, func="runSystem"):
     """The definition of *name* in *text* (instr_file.definition_of) when it
-    is a runSystem call of the diagram *stem*, else None."""
+    is a *func* call of the diagram *stem*, else None."""
     from .instr_file import definition_of, literal
     entry = definition_of(text, name)
-    if (entry is not None and entry["func"] == "runSystem" and entry["args"]
+    if (entry is not None and entry["func"] == func and entry["args"]
             and Path(str(literal(entry["args"][0], ""))).stem == stem):
         return entry
     return None
@@ -837,13 +1072,21 @@ class SystemRunDialog(QDialog):
     and the second run overwrote the signals file. A new run under a name
     already in use is refused for the same reason."""
 
+    #: what the dialog writes, and where a subclass differs
+    TITLE = "System run"
+    FUNC = "runSystem"
+    PREFIX = "R"                       # of a new result name
+    RECORD = ""                        # <name><RECORD>.traces is the record
+    STORE_LABEL = "Store:"
+    PANEL_ATTRIBUTE = "_system_run_dlg"
+
     def __init__(self, stem, signals, existing_text="", parent=None,
                  sheet_params=None, csv_dir="", preset="specs"):
         super().__init__(parent, Qt.Window)
         from .instr_file import parse_calls, bound_names
         from .traces_dialog import next_name
         from .step_widget import StepWidget
-        self.setWindowTitle("System run")
+        self.setWindowTitle(self.TITLE)
         self.setMinimumWidth(chars(self, 60))
         self._stem = stem
         self._sheet = dict(sheet_params or {})
@@ -857,9 +1100,10 @@ class SystemRunDialog(QDialog):
         # "R1 = None" or a chained target makes R1 no run to edit.
         names = []
         for c in parse_calls(self._existing):
-            if c["func"] == "runSystem" and c["assigned"] and c["name"] not in names:
+            if c["func"] == self.FUNC and c["assigned"] and c["name"] not in names:
                 names.append(c["name"])
-        self._defined = [d for d in (_run_of(self._existing, n, stem) for n in names) if d]
+        self._defined = [d for d in (_run_of(self._existing, n, stem, self.FUNC)
+                                     for n in names) if d]
         self._editing = None
         self._loaded_line = None     # the run line as loaded (changed())
         self._verbatim = {}          # modelled arguments the fields cannot show
@@ -869,7 +1113,7 @@ class SystemRunDialog(QDialog):
         self._load.addItem("(new run)")
         self._load.addItems([c["name"] for c in self._defined])
         form.addRow("Edit existing:", self._load)
-        self._name = QLineEdit(next_name("R", taken))
+        self._name = QLineEdit(next_name(self.PREFIX, taken))
         form.addRow("Result name:", self._name)
         # the stored signals become a top-level trace set, TR1 = R1.traces,
         # where the Axes dialog finds every trace set (Specs 6.9.4); its name
@@ -881,6 +1125,7 @@ class SystemRunDialog(QDialog):
         self._unit = QComboBox()
         self._unit.addItems(["master ticks", "seconds"])
         form.addRow("", self._unit)
+        self._add_signal_rows(form, signals)
         self._signals = QListWidget()
         self._signals.setToolTip("The signals of the diagram: the labels of the "
                                  "wires, or <block>.<output> for a wire without a label")
@@ -893,7 +1138,7 @@ class SystemRunDialog(QDialog):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self._signals.addItem(item)
-        form.addRow("Store:", self._signals)
+        form.addRow(self.STORE_LABEL, self._signals)
         self._missing = QLabel("")
         self._missing.setWordWrap(True)
         self._missing.hide()
@@ -906,6 +1151,7 @@ class SystemRunDialog(QDialog):
         form.addRow("Mode:", self._mode)
         self._resume = QCheckBox("Continue from the state file of the last run")
         form.addRow("", self._resume)
+        self._add_option_rows(form)
         # the values of the run: the parameter-source table of the SLiCAP
         # and NGspice dialogs, system (the sheet's table, read when the run
         # starts), specs or user per parameter, emitted as
@@ -921,8 +1167,11 @@ class SystemRunDialog(QDialog):
                                   title="System parameters (params=)",
                                   labels={CIRCUIT: "system"})
         form.addRow(self._pd)
+        # array stepping since 2026-12-05 (Anton): several parameters per
+        # run, in the NGspice layout the widget writes for key_style ngspice
         self._step = StepWidget(list(self._sheet), key_style="ngspice",
-                                methods=("lin", "log", "list"), offer_temp=False)
+                                methods=("lin", "log", "list", "array"),
+                                offer_temp=False)
         form.addRow(self._step)
         form.addRow(self._kept)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -932,6 +1181,43 @@ class SystemRunDialog(QDialog):
         self._load.currentIndexChanged.connect(self._on_load_existing)
         if self._defined:
             self._load.setCurrentIndex(len(self._defined))   # the most recent run
+
+    # ── what a subclass adds ──────────────────────────────────────────────
+
+    def _add_signal_rows(self, form, signals) -> None:
+        """Rows above the stored signals."""
+
+    def _add_option_rows(self, form) -> None:
+        """Rows below the mode."""
+
+    def _extra_widgets(self) -> tuple:
+        return ()
+
+    def _reset_extra(self) -> None:
+        """The added fields of a new run."""
+
+    def _load_extra(self, value, kw) -> None:
+        """The added fields of the run being edited."""
+
+    def _signal_arguments(self) -> list:
+        """The arguments between the script and the run length."""
+        return []
+
+    def _extra_arguments(self) -> list:
+        """The arguments after the step."""
+        return []
+
+    def _extra_error(self) -> str:
+        """Why the added fields cannot be used, "" when they can."""
+        return ""
+
+    def _store_argument(self) -> str:
+        """The source of store=, "" when it is left out."""
+        return self._verbatim.get("store") or repr(self.stored())
+
+    def _has_record(self) -> bool:
+        """Whether the run keeps signals, for which a trace set is written."""
+        return bool(self.stored()) or "store" in self._verbatim
 
     def editing(self):
         """The name of the run being edited in place, or None for a new run."""
@@ -956,7 +1242,7 @@ class SystemRunDialog(QDialog):
 
     def _set_fields_enabled(self, enabled: bool) -> None:
         for w in (self._length, self._unit, self._signals, self._mode,
-                  self._resume, self._pd, self._step):
+                  self._resume, self._pd, self._step) + self._extra_widgets():
             w.setEnabled(enabled)
 
     def _on_load_existing(self, idx: int) -> None:
@@ -975,11 +1261,12 @@ class SystemRunDialog(QDialog):
         self._set_fields_enabled(True)
         self._pd.load_from_source(None)
         self._step.set_from_dict(None)
+        self._reset_extra()
         if idx <= 0:
             self._editing = None
             self._name.setReadOnly(False)
             from .traces_dialog import next_name
-            self._name.setText(next_name("R", self._taken))
+            self._name.setText(next_name(self.PREFIX, self._taken))
             self._missing.hide()
             self._kept.hide()
             return
@@ -1013,8 +1300,11 @@ class SystemRunDialog(QDialog):
         self._name.setText(entry["name"])
         self._name.setReadOnly(True)             # the edited run keeps its name
         # the run length
-        t_end = value("t_end", lambda v: number(v) and v > 0)
-        ticks = value("ticks", lambda v: number(v) and float(v).is_integer() and v >= 1)
+        # a run length is a number or a text: SLiCAP notation or an
+        # expression in the parameters of the run (Specs 21.2.d)
+        t_end = value("t_end", lambda v: isinstance(v, str) or (number(v) and v > 0))
+        ticks = value("ticks", lambda v: isinstance(v, str) or (
+            number(v) and float(v).is_integer() and v >= 1))
         if "t_end" in self._verbatim or "ticks" in self._verbatim:
             key = "t_end" if "t_end" in self._verbatim else "ticks"
             self._unit.setCurrentIndex(1 if key == "t_end" else 0)
@@ -1023,7 +1313,10 @@ class SystemRunDialog(QDialog):
             self._unit.setEnabled(False)
         elif t_end is not None:
             self._unit.setCurrentIndex(1)
-            self._length.setText(repr(float(t_end)))
+            self._length.setText(t_end if isinstance(t_end, str) else repr(float(t_end)))
+        elif isinstance(ticks, str):
+            self._unit.setCurrentIndex(0)
+            self._length.setText(ticks)
         else:
             self._unit.setCurrentIndex(0)
             self._length.setText(str(int(ticks)) if ticks is not None else "10000")
@@ -1056,6 +1349,7 @@ class SystemRunDialog(QDialog):
         resume = value("resume", lambda v: v is True or v is False)
         self._resume.setChecked(resume is True)
         self._resume.setEnabled("resume" not in self._verbatim)
+        self._load_extra(value, kw)
         # the parameter values: only the forms the dialog writes itself, and
         # only when the table then shows them exactly
         params = kw.get("params")
@@ -1106,17 +1400,22 @@ class SystemRunDialog(QDialog):
 
     def length_error(self) -> str:
         """Why the run length cannot be used, or "" when it can: a number,
-        and at least one master tick. A time typed while the unit stands
-        on master ticks ("100u") rounded to ticks=0 and the run stored
-        nothing (Anton, 2026-11-17)."""
+        and at least one master tick, or an expression in the parameters
+        of the run, whose names are resolved at run time (Specs 21.2.d).
+        A time typed while the unit stands on master ticks ("100u")
+        rounded to ticks=0 and the run stored nothing (Anton,
+        2026-11-17)."""
         from SLiCAP.SLiCAPlex import _scale_float
+        from SLiCAP.SLiCAPmath import _checkExpression
         if "t_end" in self._verbatim or "ticks" in self._verbatim:
             return ""                            # kept as written
         text = self._length.text().strip()
         try:
             length = _scale_float(text)
         except ValueError:
-            return "Run length: not a number: %r" % text
+            if text and _checkExpression(text) is not None:
+                return ""                        # an expression, resolved per run
+            return "Run length: not a number and not an expression: %r" % text
         if self._unit.currentIndex() == 0 and int(round(length)) < 1:
             return ("Run length: %r is less than one master tick. Give a "
                     "number of ticks, or choose the unit seconds." % text)
@@ -1128,19 +1427,23 @@ class SystemRunDialog(QDialog):
         import keyword
         name = self.result_name()
         if not name.isidentifier() or keyword.iskeyword(name):
-            QMessageBox.warning(self, "System run", "Not a valid name: %r" % name)
+            QMessageBox.warning(self, self.TITLE, "Not a valid name: %r" % name)
             return
         if self._editing is None and name in self._taken:
-            QMessageBox.warning(self, "System run",
+            QMessageBox.warning(self, self.TITLE,
                                 "%s is already in use. To change that run, choose "
                                 "it under Edit existing." % name)
             return
         error = self.length_error()
         if error:
-            QMessageBox.warning(self, "System run", error)
+            QMessageBox.warning(self, self.TITLE, error)
             return
         if "step" not in self._verbatim and not self._step.is_valid():
-            QMessageBox.warning(self, "System run", "The parameter step is incomplete.")
+            QMessageBox.warning(self, self.TITLE, "The parameter step is incomplete.")
+            return
+        error = self._extra_error()
+        if error:
+            QMessageBox.warning(self, self.TITLE, error)
             return
         self._pd.show_reason()
         if "params" not in self._verbatim and not self._pd.is_valid():
@@ -1148,7 +1451,7 @@ class SystemRunDialog(QDialog):
         self.accept()
 
     def _run_line(self) -> str:
-        """The runSystem line the fields give (without its trace set and the
+        """The run statement the fields give (without its trace set and the
         load line of a spec file)."""
         from SLiCAP.SLiCAPlex import _scale_float
         from .instr_file import quoted
@@ -1158,14 +1461,23 @@ class SystemRunDialog(QDialog):
         elif "ticks" in kept:
             arg = "ticks=%s" % kept["ticks"]
         else:
-            length = _scale_float(self._length.text().strip())
-            if self._unit.currentIndex() == 0:
-                arg = "ticks=%d" % int(round(length))
+            # as written (Specs 21.2.d): a plain number as a number, SLiCAP
+            # notation and an expression as a text, which runSystem
+            # resolves in the parameters of the run
+            text = self._length.text().strip()
+            key = "ticks" if self._unit.currentIndex() == 0 else "t_end"
+            try:
+                length = float(text)
+            except ValueError:
+                arg = "%s=%s" % (key, quoted(text))
             else:
-                arg = "t_end=%r" % float(length)
-        store = kept.get("store") or repr(self.stored())
+                arg = ("ticks=%d" % int(round(length)) if key == "ticks"
+                       else "t_end=%r" % length)
+        store = self._store_argument()
         script = self._script_src if self._editing else quoted(self._stem)
-        parts = [script, arg, "store=%s" % store]
+        parts = [script] + self._signal_arguments() + [arg]
+        if store:
+            parts.append("store=%s" % store)
         if "jit" in kept:
             parts.append("jit=%s" % kept["jit"])
         elif self._mode.currentIndex() == 1:
@@ -1182,8 +1494,10 @@ class SystemRunDialog(QDialog):
         step = kept.get("step") or self._step.dict_literal()
         if step:
             parts.append("step=%s" % step)
+        parts += self._extra_arguments()
         parts += ["%s=%s" % kv for kv in self._extras]
-        return "%s = sl.runSystem(%s)" % (self.result_name(), ", ".join(parts))
+        return "%s = sl.%s(%s)" % (self.result_name(), self.FUNC,
+                                   ", ".join(parts))
 
     def generated_snippet(self, text=None) -> str:
         """The run line (with the load line of a spec file before it and its
@@ -1202,9 +1516,9 @@ class SystemRunDialog(QDialog):
         # a name free in the file as it is now (fixed at open, it could
         # rebind a TR written meanwhile: a review, 2026-11-21)
         has_set = self._editing is not None and trace_set_of(text, name) is not None
-        if (self.stored() or "store" in kept) and not has_set:
+        if self._has_record() and not has_set:
             free = next_name("TR", bound_names(text) | self._taken | {name})
-            lines.append("%s = %s.traces" % (free, name))
+            lines.append("%s = %s%s.traces" % (free, name, self.RECORD))
         # the spec CSV is loaded once per file into SPECS_<stem>, the load
         # line before its first reader (the NGspice dialog's convention). An
         # edited run stays where it is, so the line must come BEFORE it: a

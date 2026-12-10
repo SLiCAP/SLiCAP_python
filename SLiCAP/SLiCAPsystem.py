@@ -10,7 +10,7 @@ user script import::
     clk = ClockTree(1e9).domain("ref")
     clk.node("slow", d=5).domain("slow")
     sys = System(clk)
-    nco = sys.add(NCO(24, 48e6, -2e6, -1e4, 1e4), "NCO", domain="ref")
+    nco = sys.add(NCO(48e6, -2e6, -1e4, 1e4), "NCO", domain="ref")
     ...
     result = run(sys, 2_500_000)
 
@@ -42,13 +42,16 @@ from SLiCAP.system import (Algebraic, Clocked, ClockTree, System, run,
 __all__ = ["ClockTree", "System", "run", "RunResult", "EndOfData",
            "load_state", "save_state", "request_stop", "envelope",
            "AlgebraicLoop", "Algebraic", "Clocked",
-           "Add2", "Add3", "Add4", "Gain", "Clip",
+           "Add2", "Add3", "Add4", "Mul2", "Gain", "Clip",
+           "Mul", "Div", "Mag", "Atan", "SinSum",
            "Constant", "Signal", "WAVEFORMS", "Delay",
-           "Bilin", "Biquad", "FIR", "CordicIQ", "CordicMag", "NCO",
+           "Bilin", "Biquad", "FIR", "Downsample", "Upsample",
+           "CordicIQ", "CordicMag", "NCO",
+           "PhaseDetector",
            "FilterResult", "Realisation", "createIIR", "createFIR",
            "Filter", "FilterUpdate", "load_designs", "makeFilter", "check_design",
            "Scope",
-           "SystemResult", "runSystem", "run_main"]
+           "SystemResult", "runSystem", "runSpectrum", "run_main"]
 
 
 # ---------------------------------------------------------------------------
@@ -84,11 +87,63 @@ def clip_out(x, lo, hi):
     return x
 
 
+def mul2_out(a, b):
+    return a * b
+
+
+# The two-input algebraic family with pins x, y and z (Anton, 2026-12-03):
+# a product, a quotient, a magnitude, a phase and a sine of a sum. Plain
+# arithmetic on floats; the math functions reach the tick program through
+# the kernel's globals (program.KernelSource).
+def mul_out(x, y):
+    return x * y
+
+
+def div_out(x, y):
+    # IEEE semantics for a zero divisor: numba's default error model would
+    # raise ZeroDivisionError and stop the run
+    if y == 0.0:
+        if x == 0.0:
+            return np.nan
+        return np.inf if x > 0.0 else -np.inf
+    return x / y
+
+
+def mag_out(x, y):
+    return sqrt(x * x + y * y)
+
+
+def atan_out(x, y):
+    return atan2(x, y)
+
+
+def sinsum_out(x, y):
+    return sin(x + y)
+
+
+def add2_slope(a, b, da, db):
+    return da + db
+
+
+def add3_slope(a, b, c, da, db, dc):
+    return da + db + dc
+
+
+def add4_slope(a, b, c, d, da, db, dc, dd):
+    return da + db + dc + dd
+
+
+def gain_slope(x, dx, k):
+    return k * dx
+
+
 class Add2(Algebraic):
     """y = a + b."""
     inputs = ("a", "b")
     outputs = ("y",)
     kernels = (add2_out,)
+    passes_slope = True                 # linear: the sum of the slopes
+    slope_kernel = add2_slope
 
 
 class Add3(Algebraic):
@@ -96,6 +151,8 @@ class Add3(Algebraic):
     inputs = ("a", "b", "c")
     outputs = ("y",)
     kernels = (add3_out,)
+    passes_slope = True
+    slope_kernel = add3_slope
 
 
 class Add4(Algebraic):
@@ -103,6 +160,78 @@ class Add4(Algebraic):
     inputs = ("a", "b", "c", "d")
     outputs = ("y",)
     kernels = (add4_out,)
+    passes_slope = True
+    slope_kernel = add4_slope
+
+
+class Mul2(Algebraic):
+    """y = a b: the product of two signals (Specs 18.15).
+
+    The one block that multiplies two SIGNALS; ``Gain`` multiplies a
+    signal by a constant. Its uses are a mixer that is not a CORDIC, an
+    AGC, a modulator and a squarer. It PASSES NO SLOPE: the product
+    rule would give one, and it is not written until a diagram needs it.
+    """
+    inputs = ("a", "b")
+    outputs = ("y",)
+    kernels = (mul2_out,)
+
+
+class Mul(Algebraic):
+    """z = x y.
+
+    The product of two signals with the pins x, y, z: the same arithmetic as ``Mul2`` (pins a, b, y); this one belongs to
+    the x-y-z family ``Mul``, ``Div``, ``Mag``, ``Atan``, ``SinSum``.
+    Passes no slope.
+    """
+    inputs = ("x", "y")
+    outputs = ("z",)
+    kernels = (mul_out,)
+
+
+class Div(Algebraic):
+    """z = x / y.
+
+    The quotient of two signals. A zero divisor gives +/-inf, or nan for 0/0, as numpy does: the run
+    goes on and the trace shows where it happened. Passes no slope.
+    """
+    inputs = ("x", "y")
+    outputs = ("z",)
+    kernels = (div_out,)
+
+
+class Mag(Algebraic):
+    """z = sqrt(x^2 + y^2).
+
+    The magnitude of the vector (x, y): the algebraic counterpart of ``CordicMag``: exact, no clock, no
+    latency. Passes no slope.
+    """
+    inputs = ("x", "y")
+    outputs = ("z",)
+    kernels = (mag_out,)
+
+
+class Atan(Algebraic):
+    """z = atan(x / y) in rad, as atan2(x, y).
+
+    The four-quadrant angle: it equals atan(x / y) for y > 0, continues through
+    y <= 0 without a division by zero, and is 0 for x = y = 0. The
+    range is (-pi, pi]. Passes no slope.
+    """
+    inputs = ("x", "y")
+    outputs = ("z",)
+    kernels = (atan_out,)
+
+
+class SinSum(Algebraic):
+    """z = sin(x + y), x and y in rad.
+
+    A sine of a phase sum, for a modulator or a mixer written out in
+    phases. Passes no slope.
+    """
+    inputs = ("x", "y")
+    outputs = ("z",)
+    kernels = (sinsum_out,)
 
 
 class Gain(Algebraic):
@@ -114,6 +243,8 @@ class Gain(Algebraic):
     inputs = ("x",)
     outputs = ("y",)
     kernels = (gain_out,)
+    passes_slope = True                 # linear: k times the input's slope
+    slope_kernel = gain_slope
 
     def __init__(self, k):
         super().__init__()
@@ -138,6 +269,10 @@ class Clip(Algebraic):
             raise ValueError("Clip: lo must not exceed hi")
         self.params = (self.lo, self.hi)
 
+    def range_of(self, port):
+        """The limits of the clip (Specs 18.12.2)."""
+        return (self.lo, self.hi)
+
 
 # ---------------------------------------------------------------------------
 # Sources
@@ -154,12 +289,15 @@ _SIGNAL_CODES = {"step": 0, "ramp": 1, "sine": 2, "square": 3, "triangle": 4,
                  "chirp": 5, "noise": 6, "pwl": 7}
 
 
-def signal_out(tm, state, code, p, samples, pwl_t, pwl_y):
-    """The value of the waveform *code* at the time *tm* of the tick
-    (Specs 15.2: a source lives in physical time), ``offset`` before
-    the delay. Noise is the sample at the index in *state*, pwl the
-    interpolation of its points."""
-    t = tm - p[1]
+def signal_out(tm, e, state, code, p, samples, pwl_t, pwl_y):
+    """The value of the waveform *code* at the time *tm* of the tick plus
+    the timing error *e* of its clock (Specs 15.2: a source lives in
+    physical time; 18.7: the edge of the tick lies at tm + e, and a
+    source evaluates its formula there EXACTLY, so its output needs no
+    interpolation and carries no slope), ``offset`` before the delay.
+    Noise is the sample at the index in *state*, which does not depend
+    on the instant, pwl the interpolation of its points."""
+    t = tm + e - p[1]
     if code == 6:
         return p[0] + samples[int(state[0])]
     if t < 0.0:
@@ -193,7 +331,7 @@ def signal_out(tm, state, code, p, samples, pwl_t, pwl_y):
     return p[0] + np.interp(t, pwl_t, pwl_y)
 
 
-def signal_upd(tm, y, state, code, p, samples, pwl_t, pwl_y):
+def signal_upd(tm, e, y, state, code, p, samples, pwl_t, pwl_y):
     state[0] += 1.0
 
 
@@ -283,7 +421,9 @@ class Signal(Clocked):
       with the sample rate: sigma^2 = density f_s / 2. ``distribution``
       is "gaussian" or "uniform" (same RMS, width sigma sqrt(12)).
       ``seed``: the same seed gives the same sequence in every run; two
-      sources need two seeds.
+      sources need two seeds. In run ``r`` of ``runSpectrum(averages=K)`` the sequence
+      is another one, independent of the others, derived from the seed
+      and r. Run 0 has the sequence of a single run.
     - pwl: piecewise linear through ``points``, a sequence of (t, y)
       pairs, or through a text file ``path`` read with ``numpy.loadtxt``
       (time in column 0, value in ``column``, default 1).
@@ -301,6 +441,14 @@ class Signal(Clocked):
     inputs = ()
     outputs = ("y",)
     kernels = (signal_out, signal_upd)
+    # the source evaluates its formula at the edge of its own tick, tm + e
+    # (Anton, 2026-11-28; Specs 18.7). So it needs no interpolation and
+    # CARRIES NO SLOPE: its output is a sample taken at a jittered
+    # instant, and a reader takes that number as it is. Carrying a slope
+    # instead, with the reader correcting by e y', was the first build and
+    # was REPLACED: it is the linearisation of what the source can do
+    # exactly, and within one domain the two would correct twice.
+    uses_clock_error = True
     uses_time = True
 
     def __init__(self, waveform, offset=0.0, delay=0.0, **parameters):
@@ -420,7 +568,14 @@ class Signal(Clocked):
             return
         n = max(1, self.index + int(firings))
         p = self.parameters
-        rng = np.random.default_rng(int(p["seed"]))
+        # realization 0 is the sequence of the seed itself, so a single run
+        # is as it always was. Realization r is the r-th child of the
+        # seed: independent of the seed's own sequence and of the other
+        # children.
+        entropy = np.random.SeedSequence(
+            int(p["seed"]),
+            spawn_key=(self.realization,) if self.realization else ())
+        rng = np.random.default_rng(entropy)
         rms = self.rms()
         if p["distribution"] == "gaussian":
             self.samples = rms * rng.standard_normal(n)
@@ -593,6 +748,113 @@ class FIR(Clocked):
 
 
 # ---------------------------------------------------------------------------
+# Rate converters (Specs 19)
+# ---------------------------------------------------------------------------
+#
+# A rate converter has two parts, each on its own clock (Anton,
+# 2026-12-04: "Two parts of a block can operate at a different tick, its
+# a matter of architecture"). The input part takes the input at each tick
+# of the input clock ci, by the kernel input_kernel. The output part
+# gives the output at each tick of the output clock co, the domain of the
+# function (Specs 2.7), by the kernel pair kernels. When both clocks tick
+# at the same master tick, the input part comes first. Any ratio of the
+# two clocks is allowed.
+#
+# The output part takes no input. Its kernels get the input x by the
+# kernel convention (Specs 2.8) and ignore it.
+#
+# REPLACED the same day: an integer ratio (Anton: "Yes my algorithm!"),
+# the pins cp and cs (Anton: "It should be ci and co for input and
+# output"), and converters on one clock, which found the windows from the
+# periods and the first ticks of both clocks (Anton: "That's why I wanted
+# two clocks and not one"). The alternatives are in Specs 19.6.
+
+def downsample_in(x, state):
+    state[0] += x
+    state[1] += 1.0
+
+
+def downsample_out(x, state):
+    if state[1] > 0.0:
+        return state[0] / state[1]
+    return state[2]
+
+
+def downsample_upd(x, y, state):
+    state[0] = 0.0
+    state[1] = 0.0
+    state[2] = y
+
+
+def upsample_in(x, state):
+    state[0] = x
+
+
+def upsample_out(x, state):
+    return state[0]
+
+
+def upsample_upd(x, y, state):
+    state[0] = 0.0
+
+
+class Downsample(Clocked):
+    """Downsampler: the mean of the inputs per tick of the output clock.
+
+    Specs 19.2. The input clock ci is on the input side, the output
+    clock co on the output side. At each tick of ci the input part adds
+    the input to a register and 1 to a count. At each tick of co the
+    output part gives the register divided by the count and sets both
+    to zero. When both clocks tick at once, the input part comes first.
+    When ci did not tick since the previous tick of co, the count is
+    zero and the output keeps its value. Any ratio of the two clocks is
+    allowed.
+
+    With an integer ratio N every mean holds N inputs, and the mean has
+    a zero at every multiple of the frequency of co below the frequency
+    of ci. With another ratio the count varies, and these zeros are not
+    exact.
+
+    State: [register, count, output].
+    """
+    inputs = ("x",)
+    outputs = ("y",)
+    kernels = (downsample_out, downsample_upd)
+    input_kernel = staticmethod(downsample_in)
+
+    def __init__(self):
+        super().__init__(order=3)
+        self.direct = {"y"}
+
+
+class Upsample(Clocked):
+    """Upsampler: each input once at the output clock, zeros between.
+
+    Specs 19.3. The input clock ci is on the input side, the output
+    clock co on the output side. At each tick of ci the input part sets
+    a register to the input. At each tick of co the output part gives
+    the register and sets it to zero. When both clocks tick at once, the
+    input part comes first. Any ratio of the two clocks is allowed. With
+    a ratio that is not an integer, the number of zeros between two
+    inputs varies.
+
+    The gain is 1, and there is no interpolation. With an integer ratio
+    the output has images at the multiples of the frequency of ci, which
+    a filter clocked by co removes.
+
+    State: [register].
+    """
+    inputs = ("x",)
+    outputs = ("y",)
+    kernels = (upsample_out, upsample_upd)
+    input_kernel = staticmethod(upsample_in)
+
+    def __init__(self):
+        super().__init__(order=1)
+        self.direct = {"y"}
+
+
+# ---------------------------------------------------------------------------
 # CORDIC and NCO
 # ---------------------------------------------------------------------------
 #
@@ -755,11 +1017,40 @@ class CordicMag(_CordicBlock):
     _per_stage = 2
 
 
-def nco_out(x, state, Ts, f_c, kF, df_min, df_max):
-    return state[0], state[1]
+def nco_out(x, ph, state, Ts, f_c, kF, df_min, df_max, ph_prev):
+    """The phase of the integrator with the input phase *ph* added AFTER
+    it (Specs 17.7.2), wrapped into [-pi, pi), and the deviation.
+
+    With ``ph`` zero the result is the integrator's phase itself, bit for
+    bit: the wrap of the sum is reached only where the sum leaves the
+    interval.
+    """
+    phi = state[0]
+    if ph != 0.0:
+        phi += ph
+        if phi >= pi or phi < -pi:
+            phi = (phi + pi) % (2.0 * pi) - pi
+    return phi, state[1]
 
 
-def nco_upd(x, phi, fdev, state, Ts, f_c, kF, df_min, df_max):
+def nco_slope(x, ph, dx, dph, state, Ts, f_c, kF, df_min, df_max, ph_prev):
+    """The SLOPE of the phase output in rad/s (Specs 18.7.1, 13.4.c): the
+    frequency of the interval that led to this tick, plus the rate of the
+    input phase over that same interval.
+
+    The NCO's model gives its phase WITHIN the tick: the frequency does
+    not change there, so the integrator's phase is linear, and the input
+    phase is linear too because it is read as foh. Both terms are the
+    slope over the interval that LED to the tick, which is the causal
+    placement of Specs 15.7: the interval ahead is not known yet.
+    """
+    rate = 2.0 * pi * (f_c + state[1])
+    if Ts > 0.0:
+        rate += (ph - ph_prev[0]) / Ts
+    return rate
+
+
+def nco_upd(x, ph, phi, fdev, state, Ts, f_c, kF, df_min, df_max, ph_prev):
     f = kF * x
     if f > df_max:
         f = df_max
@@ -772,6 +1063,7 @@ def nco_upd(x, phi, fdev, state, Ts, f_c, kF, df_min, df_max):
         p += 2.0 * pi
     state[0] = p
     state[1] = f
+    ph_prev[0] = ph
 
 
 class NCO(Clocked):
@@ -784,8 +1076,20 @@ class NCO(Clocked):
     deviation k_F x limited to [df_min, df_max]. Outputs ``phi`` (rad,
     in [-pi, pi)) and ``fdev`` (Hz, the limited deviation), both from
     the state: the set point read at a tick changes the phase and the
-    deviation of the next tick. No feedthrough, so a loop may close
-    through the NCO.
+    deviation of the next tick. No feedthrough from ``x``, so a loop may
+    close through the NCO.
+
+    Input ``ph``: a phase in rad, ADDED AFTER THE INTEGRATOR (Specs
+    17.7.2). It does not accumulate, and it is a feedthrough: it reaches
+    the output of its own tick. Its uses are the phase noise of an
+    oscillator, from a noise source or from filtered noise, and phase
+    modulation. It is OPTIONAL (``optional_inputs``, Specs 2.2.1):
+    unwired it is zero, and the block then runs exactly as before it had
+    the pin. Between the ticks it is read as foh, linear
+    over the interval that led to the tick, so the phase of the model
+    stays linear within the tick and ``phi`` CARRIES A SLOPE (Specs
+    18.7.1): a reader whose clock has a timing error sees the phase at
+    its own instant.
 
     The limits were called ``fmin`` and ``fmax`` until 2026-11-17 and
     were read as the frequency range of the oscillator, which they are
@@ -798,22 +1102,174 @@ class NCO(Clocked):
     :param kF: frequency sensitivity [Hz per unit of x]
     :param df_min: lower limit of the frequency deviation [Hz]
     :param df_max: upper limit of the frequency deviation [Hz]
+    :param x0: the set point before the start of the run (Specs 21.5):
+               the first deviation is k_F x0, limited as every
+               deviation is; the phase starts at 0. 0 is the zero state
 
     State: [phase, deviation].
     """
-    inputs = ("x",)
+    inputs = ("x", "ph")
+    optional_inputs = ("ph",)
     outputs = ("phi", "fdev")
     kernels = (nco_out, nco_upd)
+    slope_outputs = ("phi",)
+    slope_kernel = nco_slope
 
-    def __init__(self, f_c, kF, df_min, df_max):
+    def __init__(self, f_c, kF, df_min, df_max, x0=0.0):
         super().__init__(order=2)
         self.f_c, self.kF = float(f_c), float(kF)
         self.df_min, self.df_max = float(df_min), float(df_max)
+        self.x0 = float(x0)
+        self.direct = {"phi"}             # the input phase reaches it
+        self.direct_from = {"phi": ("ph",)}   # ... and only that input, so a
+                                              # loop still closes through x
+        # the input phase of the previous tick, for the foh rate of
+        # nco_slope. In the params and not in the state: the state is the
+        # model's, [phase, deviation], and a resume restores that. One
+        # rate is lost over a resume, as the Filter's du is.
+        self.ph_prev = np.zeros(1)
 
     @property
     def params(self):
         Ts = 0.0 if self.Ts is None else float(self.Ts)
-        return (Ts, self.f_c, self.kF, self.df_min, self.df_max)
+        return (Ts, self.f_c, self.kF, self.df_min, self.df_max,
+                self.ph_prev)
+
+    def start(self):
+        """The deviation of the set point x0 at the start of a run (Specs
+        21.5.b), limited as ``nco_upd`` limits it, written into the
+        state vector the program holds."""
+        if self.x0 == 0.0:
+            return
+        self.state[1] = min(max(self.kF * self.x0, self.df_min), self.df_max)
+
+
+def _pd_difference(p, m, state):
+    """The difference of two wrapped phases and the wrap count it reaches
+    this tick: ``(d, n)`` with *d* in [-pi, pi) and *n* the count AFTER
+    this tick, not yet clamped and not yet written to the state.
+
+    Both kernels of the detector call this, so the output of a tick and
+    the state that follows it are computed from one piece of
+    arithmetic.
+    """
+    d = p - m
+    if d >= pi:
+        d -= 2.0 * pi
+    elif d < -pi:
+        d += 2.0 * pi
+    n = state[0]
+    step = d - state[1]
+    if step > pi:                        # the difference wrapped downwards
+        n -= 1.0
+    elif step < -pi:
+        n += 1.0
+    return d, n
+
+
+def pd_out(p, m, state, gain, rng, n_max):
+    d, n = _pd_difference(p, m, state)
+    cycles = d / (2.0 * pi) + n
+    if cycles > rng:
+        cycles = rng
+    elif cycles < -rng:
+        cycles = -rng
+    return gain * cycles
+
+
+def pd_upd(p, m, y, state, gain, rng, n_max):
+    d, n = _pd_difference(p, m, state)
+    if n > n_max:                        # clamped where the output saturates
+        n = n_max
+    elif n < -n_max:
+        n = -n_max
+    state[0] = n
+    state[1] = d
+
+
+class PhaseDetector(Clocked):
+    """Phase detector at SYSTEM level (Specs 17.3): the output is
+    proportional to the difference of the two input phases and saturates
+    with a SIGN, positive when the signal on ``p`` has the shorter
+    period and negative when the one on ``m`` has.
+
+    Inputs ``p`` and ``m``: two phases in rad, each wrapped to
+    [-pi, pi), as the ``NCO`` gives them. Output ``y``: the gain times
+    the difference in CYCLES, clipped to the linear range. The output is
+    direct: it is the difference of the phases of its own tick.
+
+    That saturation with a sign is what makes it a phase-FREQUENCY
+    detector, and it needs no frequency comparison: the difference of
+    the UNWRAPPED phases grows while one input is faster. So the block
+    keeps the wrap count of the difference as its state, CLAMPED one
+    cycle beyond the linear range, and nothing in it grows without
+    bound.
+
+    The count starts at zero, so the difference WITHIN one cycle is
+    measured from the first tick and whole cycles are counted FROM
+    THERE. A real detector cannot know how many cycles its inputs
+    started apart either.
+
+    What the clamp costs: an excursion beyond the clamped count FORGETS
+    the cycles beyond it. The output then stays at its limit until the
+    stored count has unwound, so it leaves saturation that many cycles
+    early, and at equal phases the detector reads the forgotten cycles
+    as an offset. In a loop that is a lock a whole number of cycles
+    away, which is the same phase; in an open sweep it is visible. The input phases must not change by more than
+    half a cycle per tick, or the direction of the wrap is not
+    recoverable; that is the Nyquist limit of a phase signal (Specs
+    16.7).
+
+    ADD IT TO THE REFERENCE DOMAIN, not to the master clock (Specs
+    17.3.7). The real detector sees the reference once per edge, so
+    reference noise above half the reference frequency folds down. A
+    block reading the difference every master tick would not fold it,
+    and a noise study would then be wrong.
+
+    What it does NOT show, so that nobody looks for it in a result
+    (Specs 17.3.8): the ripple at the reference rate and the reference
+    spurs that come from it, the discrete cycle slip, the dead zone,
+    and any asymmetry between the two directions. For those, the
+    implementation-level detector on edge times is needed (Specs 17.4),
+    which is not built.
+
+    Four blocks, a Gain of -1, an Add2, a Gain and a Clip, nearly do
+    this and were REJECTED as the answer (Specs 17.3.6): they hide the
+    intent and the unwrap needs the state.
+
+    :param gain: output value per CYCLE of phase difference
+    :param cycles: the linear range in cycles; the output limit is
+                   *gain* times this
+
+    State: [wrap count, previous difference].
+    """
+    inputs = ("p", "m")
+    outputs = ("y",)
+    kernels = (pd_out, pd_upd)
+
+    def __init__(self, gain, cycles):
+        super().__init__(order=2)
+        self.gain = float(gain)
+        self.cycles = float(cycles)
+        if self.cycles <= 0.0:
+            raise ValueError("PhaseDetector: the linear range must be "
+                             "positive, in cycles")
+        self.direct = {"y"}
+        # one cycle beyond the range: the count then still tracks the
+        # direction on the way back, and the output is already at its limit
+        self.n_max = float(int(self.cycles) + 2)
+
+    @property
+    def params(self):
+        return (self.gain, self.cycles, self.n_max)
+
+    @property
+    def saturation(self):
+        """The output value at saturation, the gain times the range.
+        NOT called ``limit``: that name is the engine's hook for the
+        firings a function can still deliver (Specs 6.2), and a property
+        of this name would shadow it."""
+        return self.gain * self.cycles
 
 
 # ---------------------------------------------------------------------------
@@ -1373,14 +1829,58 @@ def _discretise(T, foh, A, B, Ad, Bd, B2n):
 _discretise.python_only = True            # reached through object mode, not compiled
 
 
-def ss_out(x, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk):
+def ss_out(x, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk,
+           u_prev):
     y = D[0] * x
     for i in range(C.shape[0]):
         y += C[i] * (state[i] + B2[i] * x)
     return y
 
 
-def ss_upd(x, y, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk):
+def ss_slope(x, dx, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold,
+             xk, u_prev):
+    """The DERIVATIVE of the output of the analog model (Specs 18.7.1):
+
+        y' = C (A x + B u) + D u'
+
+    with x the state at the instant of the output, the same combination
+    ``ss_out`` uses, u the input and u' its slope. One inner product per
+    tick, no new matrix exponential. It does not change the state.
+    """
+    n = C.shape[0]
+    y = D[0] * dx
+    for i in range(n):
+        row = B[i] * x
+        for j in range(n):
+            row += A[i, j] * (state[j] + B2[j] * x)
+        y += C[i] * row
+    return y
+
+
+def ss_upd(x, y, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk,
+           u_prev):
+    """The state over one interval, for a program in which no timing
+    error reaches the input (Specs 18.7.2, 13.10.c):
+
+        x[k+1] = Phi x[k] + Gamma u[k]
+
+    Phi (``Ad``) is the state transition over the interval, and Gamma
+    (``Bd``) the weight of an input taken as constant over it. ``B2``
+    holds the weight of the part of the input that the output of the
+    tick already used, as in ``ss_out``.
+
+    This is the step of 6.5.0. ``ss_upd_e`` is the same step with the
+    correction for a step of the input inside the interval; a program
+    whose inputs carry a timing error runs that one. TWO kernels and not
+    one, measured 2026-11-28: the correction costs 36 ns per tick,
+    because numba compiles each kernel on its own and does not inline
+    it, and an error of 0.0 cannot fold the correction away, since
+    x * 0.0 is not 0.0 for every x.
+
+    ``u_prev`` is a parameter of the BLOCK, so every kernel of the block
+    takes it. This one does not use it: it holds the input of the
+    previous tick, which only the correction needs.
+    """
     # xk is a scratch array of the block: an allocation per tick inside the
     # compiled loop cost a third of the step (Anton, 2026-11-20)
     n = C.shape[0]
@@ -1395,7 +1895,62 @@ def ss_upd(x, y, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk):
         B2[i] = B2n[i]                     # the weight of the interval just stepped
 
 
-def ss_retime(dt, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk):
+def ss_upd_e(x, e_x, y, state, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur,
+             hold, xk, u_prev):
+    """The state over one interval, with the step of the input accounted
+    for where it lies INSIDE the interval (Specs 18.7.2):
+
+        x[k+1] = Phi x[k] + Gamma u[k] - Phi B du[k] e[k]
+
+    Phi (``Ad``) is the state transition over the interval, Gamma
+    (``Bd``) the weight of an input taken as constant over it, du[k] the
+    step of the input and e[k] the timing error of the domain that
+    drives the input: a positive e[k] means the input was still at
+    u[k-1] over the first e[k] of the interval, so the filter is short
+    of stimulus by a pulse of height du[k] and width e[k] at the start,
+    carried over the whole interval by Phi. The error of the filter's
+    OWN clock is not used here: an analog-model filter has no clock in
+    reality (Specs 18.5).
+
+    The correction is of the pulse form, and its error is of order
+    (|A| e) squared. Stepping exactly, over e[k] and then over
+    T - e[k], was considered and REJECTED (Specs 18.7): two matrix
+    exponentials per tick, which is the re-discretisation this design
+    exists to avoid.
+
+    FOH is NOT corrected (2026-11-28): with foh the input is a ramp
+    between the samples, so a jittered sample instant moves the ramp
+    and the correction is a different derivation. Specs 18.7.2 covers
+    the zoh case, the DAC output, which is what the DAC case is.
+
+    ``ss_upd`` is this step WITHOUT the correction, and a program whose
+    inputs carry no timing error runs that one
+    (``kernels_no_input_error``, 13.10.c). Keep the two in step: the
+    arithmetic here is the arithmetic there plus the pulse.
+    """
+    # xk is a scratch array of the block: an allocation per tick inside the
+    # compiled loop cost a third of the step (Anton, 2026-11-20)
+    n = C.shape[0]
+    for i in range(n):
+        xk[i] = state[i] + B2[i] * x
+    pulse = 0.0
+    if hold[0] < 0.5:
+        pulse = (x - u_prev[0]) * e_x
+    u_prev[0] = x
+    if pulse != 0.0:
+        for i in range(n):
+            xk[i] -= B[i] * pulse
+    for i in range(n):
+        v = Bd[i] * x
+        for j in range(n):
+            v += Ad[i, j] * xk[j]
+        state[i] = v
+    for i in range(n):
+        B2[i] = B2n[i]                     # the weight of the interval just stepped
+
+
+def ss_retime(dt, A, B, C, D, Ad, Bd, B2, B2n, per, dt_cur, hold, xk,
+              u_prev):
     """Ad, Bd and B2n for the master tick *dt*, the weights of the next
     interval: the sample period is ``per[0] * dt``; ``hold[0]`` 0 for
     zoh, 1 for foh. The step is computed by scipy, reached from the
@@ -1437,6 +1992,9 @@ class Filter(Clocked):
     parameter update (Specs 10.3.3).
 
     :param design: the ``FilterResult``
+    :param x0: the input value before the start: the run starts in the
+               steady state for an input that has been x0 since the
+               infinite past (Specs 20.1); 0 is the zero state
 
     Pins: ``x`` in, ``y`` out, the signal clock (the domain the block is
     added to). An IIR design runs as a cascade of second-order sections
@@ -1461,11 +2019,12 @@ class Filter(Clocked):
     outputs = ("y",)
     from_design = True          # its symbol comes from a design, not from the class
 
-    def __init__(self, design):
+    def __init__(self, design, x0=0.0):
         if not isinstance(design, FilterResult):
             raise TypeError("Filter: expected a FilterResult, got %r"
                             % type(design).__name__)
         self.design = design
+        self.x0 = float(x0)
         self.realisation = None
         self.retime = None
         if design.dataType == "fir":
@@ -1494,11 +2053,28 @@ class Filter(Clocked):
             self.dt_cur = np.zeros(1)
             self.hold = np.array([1.0 if design.method == "foh" else 0.0])
             self.xk = np.zeros(n)                 # scratch of the update kernel
-            self.kernels = (ss_out, ss_upd)
+            # the input of the previous tick, to form du of Specs 18.7.2.
+            # In the params and not in the state: the state vector is the
+            # model's, of order n, and a resume restores that. One du is
+            # lost over a resume, as the tick duration dt_cur is.
+            self.u_prev = np.zeros(1)
+            self.uses_input_error = True
+            self.kernels = (ss_out, ss_upd_e)
+            # with no timing error on its input the block runs the step
+            # without the correction, so a diagram without an e keeps the
+            # program and the cost of 6.5.0 (13.10.c, measured 2026-11-28)
+            self.kernels_no_input_error = (ss_out, ss_upd)
+            # the state-space form holds A, B and C, so the model gives
+            # the derivative of the output (Specs 18.12.5). The sections
+            # of a stationary realisation hold z coefficients, whose state
+            # is not the state of the analog filter, so that form declares
+            # no slope.
+            self.slope_outputs = ("y",)
+            self.slope_kernel = ss_slope
             self.retime = ss_retime
             self.params = (self.A, self.B, self.C, self.D, self.Ad, self.Bd,
                            self.B2, self.B2n, self.per, self.dt_cur, self.hold,
-                           self.xk)
+                           self.xk, self.u_prev)
             self._loaded = False
         else:
             from SLiCAP.SLiCAPmath import _laplaceRational
@@ -1574,6 +2150,73 @@ class Filter(Clocked):
             ss_retime(dt, *self.params)
             if first:
                 self.B2[:] = self.B2n                 # no step yet: the same weights
+
+    def discrete_model(self):
+        """``(Phi, Gamma)`` of the update at the nominal sample period
+        (Specs 20.2): s[k+1] = Phi s[k] + Gamma u[k], for the state
+        vector as the kernels store it. Needs the coefficients loaded."""
+        n = self.order
+        if self.design.dataType == "fir":
+            # the shift register of fir_upd: the newest input first
+            phi = np.zeros((n, n))
+            for i in range(1, n):
+                phi[i, i - 1] = 1.0
+            gamma = np.zeros(n)
+            if n:
+                gamma[0] = 1.0
+            return phi, gamma
+        if not self.stationary:
+            # ss_upd: s[k+1] = Ad (s[k] + B2 u[k]) + Bd u[k]
+            return self.Ad.copy(), self.Ad @ self.B2 + self.Bd
+        # the cascade of filter_upd. The input of section i is
+        # v_i = c_i . s + d_i u: c_0 = 0 and d_0 = 1, and the input of
+        # section i + 1 is b0 v_i + s0 of section i (before the gain)
+        phi = np.zeros((n, n))
+        gamma = np.zeros(n)
+        c = np.zeros(n)
+        d = 1.0
+        for i in range(self.b.shape[0]):
+            b0, b1, b2 = self.b[i]
+            a1, a2 = self.a[i, 1], self.a[i, 2]
+            r0, r1 = 2 * i, 2 * i + 1
+            # w = b0 v + s0;  s0' = s1 + b1 v - a1 w;  s1' = b2 v - a2 w
+            phi[r0, :] = (b1 - a1 * b0) * c
+            phi[r0, r0] += -a1
+            phi[r0, r1] += 1.0
+            gamma[r0] = (b1 - a1 * b0) * d
+            phi[r1, :] = (b2 - a2 * b0) * c
+            phi[r1, r0] += -a2
+            gamma[r1] = (b2 - a2 * b0) * d
+            c = b0 * c
+            c[r0] += 1.0
+            d = b0 * d
+        return phi, gamma
+
+    def steady_state(self, x0):
+        """The state for an input that has been *x0* since the infinite
+        past (Specs 20.3): s = (I - Phi)^-1 Gamma x0."""
+        phi, gamma = self.discrete_model()
+        n = phi.shape[0]
+        if x0 == 0.0 or n == 0:
+            return np.zeros(n)
+        # a pole at DC is an eigenvalue of Phi at 1. The condition number
+        # of I - Phi was the first test and was REJECTED (2026-12-05): the
+        # controllable canonical form is scaled by powers of the pole
+        # frequencies, and its condition number is huge without a pole at DC
+        if np.min(np.abs(1.0 - np.linalg.eigvals(phi))) < 1e-12:
+            raise ValueError("%s: the filter has a pole at DC and no steady "
+                             "state for the constant input x0 = %g"
+                             % (self.name, x0))
+        return np.linalg.solve(np.eye(n) - phi, gamma * x0)
+
+    def start(self):
+        """The steady state for x0 at the start of a run (Specs 20.6),
+        written into the state vector the program holds."""
+        if self.x0 == 0.0:
+            return
+        self.state[:] = self.steady_state(self.x0)
+        if not self.stationary:
+            self.u_prev[0] = self.x0          # the input of the firing before
 
     def load(self, realisation):
         """Load the coefficients of *realisation* into the arrays the
@@ -1878,10 +2521,16 @@ class Scope:
         self.defs = {}
         for name, value in ini.SLiCAPPARAMS.items():
             self.defs[sp.Symbol(str(name))] = value
+        from SLiCAP.SLiCAPlex import check_name
         self.sheet = dict(sheet or {})
         self.run = dict(run or {})
         for source in (self.sheet, self.run):
             for name, value in source.items():
+                # the names of the sheet and of the run, the step parameter
+                # included (NAMES.md N.3.e)
+                reason = check_name(str(name), "system")
+                if reason:
+                    raise ValueError(reason)
                 if isinstance(value, sp.Basic):
                     expr = value                   # a selectPars() dictionary
                 else:
@@ -1920,6 +2569,19 @@ class Scope:
             raise ValueError("%s = %r must be an integer, it is %g" % (what, text, value))
         return int(round(value))
 
+    def numbers(self):
+        """``{name: float}`` of every parameter of the sheet and of the run
+        (Specs 21.1.c), resolved as :meth:`value` resolves them. A name
+        whose value is not a real number is left out; the global SLiCAP
+        parameters are not included."""
+        out = {}
+        for name in list(self.sheet) + list(self.run):
+            try:
+                out[str(name)] = float(self.value(str(name), str(name)))
+            except (ValueError, TypeError):
+                continue
+        return out
+
     def child(self, given, table, instance):
         """The scope of a hierarchical block's diagram (Specs 10.4.6),
         like a subcircuit instance in SLiCAP: the global parameters, the
@@ -1934,20 +2596,28 @@ class Scope:
 
 def _step_values(step):
     """The step of a run (Specs 10.4.7), the step dictionary of the
-    NGspice instruction: ``(name, values)`` for the methods ``lin``,
-    ``log`` and ``list``; ``array`` is not built for a system run yet.
-    The interpretation follows ``SLiCAPngspice._step_values``, without
-    the deck resolver: the limits are numbers in SLiCAP notation."""
+    NGspice instruction: ``(names, rows)``, the stepped parameter names
+    and one row of their values per run, shape (n_runs, n_params). The
+    methods ``lin``, ``log`` and ``list`` step one parameter. ``array``
+    steps several, with the values in the NGspice layout: one list per
+    run, ``{"method": "array", "params": ["r", "D_s"], "values": [[1, 1],
+    [2, 1], [1, -1]]}`` (Anton, 2026-12-05). The interpretation follows
+    ``SLiCAPngspice._step_values``, without the deck resolver: the values
+    are numbers in SLiCAP notation."""
     from SLiCAP.SLiCAPlex import _scale_float
     method = str(step.get("method", "list")).lower()
-    name = step.get("param") or step.get("params")
-    if isinstance(name, (list, tuple)):
-        if len(name) != 1 or method == "array":
-            raise ValueError("a system run steps one parameter; array stepping "
-                             "is not available")
-        name = name[0]
-    if not name:
-        raise ValueError('step definition without "param"')
+    names = step.get("params") if method == "array" else step.get("param")
+    if names is None:
+        names = step.get("param") or step.get("params")
+    if isinstance(names, str):
+        names = [names]
+    names = [str(n) for n in (names or [])]
+    if not names:
+        raise ValueError('step definition without "%s"'
+                         % ("params" if method == "array" else "param"))
+    if method != "array" and len(names) != 1:
+        raise ValueError('step method "%s" steps one parameter; several '
+                         'parameters take the method "array"' % method)
     if method in ("lin", "log"):
         missing = [k for k in ("start", "stop", "num") if step.get(k) is None]
         if missing:
@@ -1956,13 +2626,25 @@ def _step_values(step):
         start, stop = (_scale_float(str(step[k])) for k in ("start", "stop"))
         num = int(_scale_float(str(step["num"])))
         space = np.linspace if method == "lin" else np.geomspace
-        return str(name), space(start, stop, num)
+        return names, space(start, stop, num).reshape(-1, 1)
+    values = step.get("values")
+    if method not in ("list", "array"):
+        raise ValueError("step method must be lin, log, list or array; got %r"
+                         % method)
+    if not values:
+        raise ValueError('step method "%s" without "values"' % method)
     if method == "list":
-        values = step.get("values")
-        if not values:
-            raise ValueError('step method "list" without "values"')
-        return str(name), np.asarray([_scale_float(str(v)) for v in values], dtype=float)
-    raise ValueError("step method must be lin, log or list; got %r" % method)
+        return names, np.asarray([_scale_float(str(v)) for v in values],
+                                 dtype=float).reshape(-1, 1)
+    rows = []
+    for i, row in enumerate(values):
+        row = list(row) if isinstance(row, (list, tuple)) else [row]
+        if len(row) != len(names):
+            raise ValueError('step method "array": run %d has %d values for '
+                             'the %d parameters %s; give one list per run'
+                             % (i + 1, len(row), len(names), ", ".join(names)))
+        rows.append([_scale_float(str(v)) for v in row])
+    return names, np.asarray(rows, dtype=float)
 
 
 # ---------------------------------------------------------------------------
@@ -1982,7 +2664,7 @@ class SystemResult:
     Every sample was recorded at an integer master tick, and that integer
     is kept. Time is derived from it, t = k * Ts, or, with a driven
     reference clock (Specs 15), read from the recorded time of every
-    tick. A signal of a clocked
+    tick that has a stored sample (Specs 21.4). A signal of a clocked
     domain with period P and phase p has its sample n at k = p + n * P,
     so time, master tick and sample index are one axis under a scale and
     an offset (6.9.1).
@@ -2009,7 +2691,7 @@ class SystemResult:
                          "hyperperiod", "mode", "seconds", "compile_seconds",
                          "runtime", "setup_seconds", "total_ticks", "stopped",
                          "ended", "state_file", "step_params", "clocks",
-                         "domains", "traces")
+                         "domains", "nets", "traces")
     dataType = "system"
     simType = "numeric"
 
@@ -2018,12 +2700,17 @@ class SystemResult:
     X_AXES = ("time", "tick", "sample")
 
     def __init__(self, script, system, result, asked=None, step=None, runs=(),
-                 runtime=None):
+                 runtime=None, averages=1, others=()):
         """*system* and *result* are the system and the engine result of
         the run, or of the FIRST run of a stepped run, whose other runs
         come as *runs*, ``[(system, result), ...]``, with *step* the
-        ``(name, values)`` of the stepped parameter (Specs 10.4.8);
-        *runtime* the wall-clock time of the whole instruction."""
+        ``(names, rows)`` of the stepped parameters, one row of values per
+        run (Specs 10.4.8, ``_step_values``);
+        *runtime* the wall-clock time of the whole instruction. For the
+        record of ``runSpectrum()``, *averages* is its number of averages
+        and *others* are the engine results of the runs that were made and
+        not kept: they count in the report."""
+        self.averages = int(averages)
         refs = {v: k for k, v in (asked or {}).items()}   # name -> "block.output"
         clocks = system.clocks
         self.script = str(script)
@@ -2034,7 +2721,8 @@ class SystemResult:
         self.hyperperiod = clocks.hyperperiod
         self.mode = result.mode
         self.reason = result.reason
-        every = [result] + [r for _s, r in runs]
+        every = [result] + [r for _s, r in runs] + list(others)
+        self._every = every
         self.seconds = sum(r.seconds for r in every)             # the loops
         self.compile_seconds = sum(r.compile_seconds for r in every)
         self.total_ticks = sum(r.ticks for r in every)
@@ -2045,24 +2733,36 @@ class SystemResult:
         self.ended = result.ended
         self.state_file = str(result.state_file) if result.state_file else None
         # the stepped parameter and its value per run: {} for one run
-        self.step_params = {step[0]: [float(v) for v in step[1]]} if step else {}
+        self.step_params = ({n: [float(row[j]) for row in step[1]]
+                             for j, n in enumerate(step[0])} if step else {})
         self.step = bool(step)
         self._runs = [(system, result)] + list(runs)
+        # per run the parameter values of its scope (Specs 21.3.a)
+        self._params = [sysm.scope.numbers() if sysm.scope is not None else {}
+                        for sysm, _res in self._runs]
         # per run: signal -> integer master ticks, signal -> values
         self._ticks = []
         self._values = []
-        self._time = []           # per run: (first tick, seconds per tick) or None
+        self._time = []           # per run: (recorded ticks, their seconds) or None
         self._domain = {}         # signal -> clock domain
+        self._labels = {}         # signal -> the net's label, where it has one
         for sysm, res in self._runs:
             ticks, values = {}, {}
             rt = getattr(res, "time", None)
-            self._time.append((int(rt[0][0]), np.asarray(rt[1], dtype=float))
+            self._time.append((np.asarray(rt[0], dtype=np.int64),
+                               np.asarray(rt[1], dtype=float))
                               if rt is not None and len(rt[0]) else None)
             for name, (k, y) in res.traces.items():
-                fn = sysm[refs.get(name, name).rsplit(".", 1)[0]]
+                block, _, out = refs.get(name, name).rpartition(".")
+                fn = sysm[block]
                 ticks[name] = np.asarray(k, dtype=np.int64)
                 values[name] = y
                 self._domain[name] = _domain_of(sysm, fn)
+                # the net's label, for plotting (Specs 18.12.1): the trace
+                # carries it instead of the signal's name
+                net = sysm.nets.get((fn, out))
+                if net is not None and net.label:
+                    self._labels[name] = str(net.label)
             self._ticks.append(ticks)
             self._values.append(values)
         # the clock tree as it ran: every node's frequency, period in
@@ -2079,6 +2779,20 @@ class SystemResult:
             if sysm.clocks.table() != clocks.table():
                 self.clocks = {}
                 break
+        # the nets as they were resolved (Specs 18.12.3), keyed by the
+        # DRIVING OUTPUT, which is what a diagram can always derive: the
+        # two properties of the user and the four the engine resolved.
+        # The editor displays them on the wire and does not let the
+        # resolved ones be edited (Specs 18.12.2), reading them from this
+        # record as it reads the clock tree from "clocks" (step 13.8.b)
+        self.nets = {}
+        for (fn, out), net in system.nets.items():
+            rec = {"name": net.name or "", "label": net.label or "",
+                   "type": str(net.dtype), "rate": " + ".join(net.rate),
+                   "slope": bool(net.slope)}
+            if net.range is not None:
+                rec["min"], rec["max"] = net.range
+            self.nets["%s.%s" % (fn.name, out)] = rec
         self.domains = {}
         first = self._ticks[0]
         for dom in sorted(set(self._domain.values())):
@@ -2099,10 +2813,11 @@ class SystemResult:
                 # one trace per run, labelled as make_traces labels a
                 # stepped sweep: "f_dev  tau=24" (Specs 10.4.8)
                 from SLiCAP.SLiCAPtraces import _step_label
-                sname, svalues = step
+                sname = (next(iter(self.step_params))
+                         if len(self.step_params) == 1 else None)
                 for i in range(len(self._runs)):
-                    label = _step_label(name, sname, svalues, i)
-                    self.traces[label] = self.trace(name, run=i)
+                    key = _step_label(name, sname, self.step_params.get(sname), i)
+                    self.traces[key] = self.trace(name, run=i)
 
     def _x(self, name, x, run=0):
         """``(x array, axis name)`` of signal *name* in *run* for the axis *x*."""
@@ -2117,8 +2832,10 @@ class SystemResult:
         if x == "time":
             rt = self._time[run]
             if rt is not None:                   # a driven clock: the recorded times
-                first, seconds = rt
-                return seconds[k - first], "time"
+                # the time is recorded at the ticks of the stored samples
+                # only (Specs 21.4), so a sample finds its tick there
+                recorded, seconds = rt
+                return seconds[np.searchsorted(recorded, k)], "time"
             return k * clocks.master_tick, "time"
         if x == "tick":
             return k, "tick"
@@ -2137,11 +2854,15 @@ class SystemResult:
         from SLiCAP.SLiCAPtraces import trace
         xd, xname = self._x(name, x, run)
         tr = trace([xd, self._values[run][name]])
-        tr.xName, tr.yName, tr.label = xname, name, name
+        label = self._labels.get(name, name)
+        tr.xName, tr.yName, tr.label = xname, name, label
         if self.step:
+            # one stepped parameter: its value in the label; several
+            # (array): the run number, as make_traces labels them
             from SLiCAP.SLiCAPtraces import _step_label
-            sname = next(iter(self.step_params))
-            tr.label = _step_label(name, sname, self.step_params[sname], run)
+            sname = (next(iter(self.step_params)) if len(self.step_params) == 1
+                     else None)
+            tr.label = _step_label(label, sname, self.step_params.get(sname), run)
         return tr
 
     def dataset(self, domain=None, x="time"):
@@ -2150,8 +2871,9 @@ class SystemResult:
         *domain* the stored signals must lie in one domain. A stepped
         result gives one row per run, with the step parameter, so
         ``make_traces`` labels the runs and a goal function gives one
-        value per run (Specs 10.4.8); the runs must share the grid, which
-        a stepped clock parameter breaks: the traces serve then."""
+        value per run (Specs 10.4.8). Runs on different grids, from a
+        stepped clock or a run length per step, give a ragged dataset:
+        one array per run, each reduced on its own points."""
         from SLiCAP.SLiCAPtraces import dataset
         if domain is None:
             if len(self.domains) != 1:
@@ -2165,41 +2887,91 @@ class SystemResult:
         names = [n for n in self._ticks[0] if self._domain[n] == domain]
         xd, xname = self._x(names[0], x)
         units = {"time": "s"} if x == "time" else {}
+        params, step_params = self._dataset_params()
         if not self.step:
             signals = {n: self._values[0][n] for n in names}
-            return dataset(xname, xd, signals, {}, {}, units=units)
-        for run in range(1, len(self._runs)):
-            xr, _ = self._x(names[0], x, run)
-            if xr.shape != xd.shape or not np.array_equal(xr, xd):
-                raise ValueError("the runs of the stepped parameter %s have "
-                                 "different grids (a clock was stepped): use "
-                                 "the traces, one per run"
-                                 % next(iter(self.step_params)))
-        signals = {n: np.vstack([self._values[r][n] for r in range(len(self._runs))])
-                   for n in names}
-        return dataset(xname, xd, signals, dict(self.step_params), {}, units=units)
+            return dataset(xname, xd, signals, step_params, params, units=units)
+        runs = range(len(self._runs))
+        grids = [self._x(names[0], x, run)[0] for run in runs]
+        if any(g.shape != xd.shape or not np.array_equal(g, xd) for g in grids):
+            # the runs lie on different grids (a stepped clock, a run length
+            # per step): a ragged dataset, one array per run. A goal function
+            # reduces each run on its own points; an expression over all runs
+            # at once is refused by make_traces. Refusing the dataset itself
+            # was the rule until 2026-12-05 and was REPLACED (Anton)
+            signals = {n: [np.asarray(self._values[r][n]) for r in runs]
+                       for n in names}
+            return dataset(xname, grids, signals, step_params, params, units=units)
+        signals = {n: np.vstack([self._values[r][n] for r in runs]) for n in names}
+        return dataset(xname, xd, signals, step_params, params, units=units)
+
+    def _dataset_params(self):
+        """``(params, step_params)`` of a dataset of this result (Specs
+        21.3.b): a parameter with the same value in every run is a
+        parameter of the dataset; one whose value differs between runs,
+        the stepped parameter and every parameter computed from it, has
+        one value per run."""
+        params, step_params = {}, dict(self.step_params)
+        names = set()
+        for values in self._params:
+            names.update(values)
+        for name in sorted(names):
+            if name in step_params:
+                continue
+            per_run = [values.get(name) for values in self._params]
+            if any(v is None for v in per_run):
+                continue                       # not resolved in every run
+            if all(v == per_run[0] for v in per_run):
+                params[name] = per_run[0]
+            else:
+                step_params[name] = per_run
+        return params, step_params
+
+    @property
+    def clock_errors(self) -> dict:
+        """``{domain: (ticks, largest |e|/T)}`` of the clock domains whose
+        timing error left the bound |e| < T/2 of Specs 18.3, over every
+        run of this result: the number of ticks on which it did and the
+        largest |e|/T reached (Specs 18.3.1). Empty when every error
+        stayed inside the bound, which it does in any design whose
+        jitter is small against the period. The error itself is used as
+        the signal gives it, so a run with counts here has simulated a
+        clock the model of Specs 18.3 does not cover."""
+        out = {}
+        for run in self._every:
+            for domain, (n, worst) in run.clock_errors.items():
+                was = out.get(domain, (0, 0.0))
+                out[domain] = (was[0] + n, max(was[1], worst))
+        return out
 
     def report(self, head=None) -> str:
         """The report of the run instruction (Anton, 2026-11-19): the runs,
         the mode, the times, the ticks and the slowdown, the simulation
-        time per tick over the master tick (1 is real time)."""
+        time per tick over the master tick (1 is real time). A domain
+        whose timing error left its bound gets a line of its own (Specs
+        18.3.1)."""
         n = len(self._runs)
+        total = len(self._every)
         head = head or "runSystem %s" % Path(self.script).name
-        if self.step:
+        if self.step and len(self.step_params) > 1:
+            runs = "%d runs (array: %s)" % (n, ", ".join(self.step_params))
+        elif self.step:
             name = next(iter(self.step_params))
             values = self.step_params[name]
             runs = "%d runs (%s = %.4g ... %.4g)" % (n, name, values[0], values[-1])
         else:
             runs = "1 run"
+        if self.averages > 1:
+            runs = "%s x %d averages" % (runs, self.averages)
         per_tick = self.seconds / self.total_ticks if self.total_ticks else 0.0
         ticks = "{:,}".format(self.total_ticks)
-        if n > 1:
-            ticks += "   (%d x %s, hyperperiod %d)" % (n, "{:,}".format(self.ticks),
+        if total > 1:
+            ticks += "   (%d x %s, hyperperiod %d)" % (total, "{:,}".format(self.ticks),
                                                      self.hyperperiod)
         else:
             ticks += "   (hyperperiod %d)" % self.hyperperiod
-        compiled = ("(kernels, %d of %d runs)" % (sum(1 for _s, r in self._runs
-                                                       if r.compile_seconds), n)
+        compiled = ("(kernels, %d of %d runs)" % (sum(1 for r in self._every
+                                                       if r.compile_seconds), total)
                     if self.mode == "jit" else "(python mode)")
         lines = [
             "%s: %s, mode %s%s" % (head, runs, self.mode,
@@ -2214,6 +2986,11 @@ class SystemResult:
                 per_tick / self.master_tick if self.master_tick else 0.0,
                 _si_time(self.master_tick)),
             "  stored: %s" % (", ".join(sorted(self._ticks[0])) or "nothing")]
+        for domain, (count, worst) in sorted(self.clock_errors.items()):
+            lines.append("  WARNING: the timing error of clock domain %s left "
+                         "its bound |e| < T/2 on %s tick%s, up to |e| = %.3g T"
+                         % (domain, "{:,}".format(count),
+                            "" if count == 1 else "s", worst))
         return "\n".join(lines)
 
     def __repr__(self):
@@ -2286,15 +3063,22 @@ def _load_script(script):
 
 def _execute(script, build, ticks=None, t_end=None, store=(), resume=False,
              jit="auto", results=None, stem=None, signals=None, params=None,
-             step=None):
-    """Build, store, run: the core of runSystem() and run_main().
-    *signals* is the script's SIGNALS table, ``{name: "block.output"}``:
-    a stored signal is named by the label of its wire or by the output
-    itself; the traces carry the names asked for. *params* are the
-    values of the run, *step* the step dictionary (Specs 10.4.7): one
-    build and one run per step value. The script builds its filter
-    designs itself (Specs 10.3.1); a ``designs`` argument that passed
-    them from the instruction file was REPLACED (2026-11-18)."""
+             step=None, averages=1, each=None):
+    """Build, store, run: the core of runSystem(), runSpectrum() and
+    run_main(). *signals* is the script's SIGNALS table, ``{name:
+    "block.output"}``: a stored signal is named by the label of its wire or
+    by the output itself; the traces carry the names asked for. *params*
+    are the values of the run, *step* the step dictionary (Specs 10.4.7):
+    one build and one run per step value. The script builds its filter
+    designs itself (Specs 10.3.1); a ``designs`` argument that passed them
+    from the instruction file was REPLACED (2026-11-18).
+
+    *each* is given by runSpectrum() only. The run of every step value is
+    then made *averages* times, with the sequence of every noise source
+    another one each time, and ``each(index of the step value, system,
+    result, asked)`` is called after every run. The first run of every step
+    value is kept in the returned result; the records of the others are
+    dropped after the call."""
     import os
     stem = stem or Path(script).stem
     results = results if results is not None else ini.results_path
@@ -2302,49 +3086,173 @@ def _execute(script, build, ticks=None, t_end=None, store=(), resume=False,
     if isinstance(store, str):
         store = [store]
     if step is not None:
-        name, values = _step_values(step)
+        names, rows = _step_values(step)
         if resume:
             raise ValueError("a stepped run cannot be resumed")
-        runs = [dict(params or {}, **{name: float(v)}) for v in values]
+        values = [dict(params or {}, **{n: float(v) for n, v in zip(names, row)})
+                  for row in rows]
     else:
-        name, values, runs = None, None, [dict(params or {})]
+        names, rows = None, None
+        values = [dict(params or {})]
+    # the records that are in memory at the same time: the kept runs, and
+    # with averages the working one
+    in_memory = len(values) + (1 if averages > 1 else 0)
     import time
     t_start = time.time()
-    done = []
+    kept, others, asked = [], [], None
     global _DESIGNS_OF_RUN
     _DESIGNS_OF_RUN = {}
     try:
-        for i, run_params in enumerate(runs):
-            done.append(_build_and_run(build, run_params, ticks, t_end, store, signals,
-                                       resume, results, stem if step is None
-                                       else "%s_s%d" % (stem, i), jit))
+        for i, run_params in enumerate(values):
+            for r in range(averages):
+                run_stem = stem if step is None else "%s_s%d" % (stem, i)
+                if each is not None:
+                    run_stem = "%s_a%d" % (run_stem, r)
+                system, result, asked = _build_and_run(
+                    build, run_params, ticks, t_end, store, signals, resume,
+                    results, run_stem, jit, realization=r,
+                    check=((in_memory, each is not None)
+                           if (i, r) == (0, 0) else None))
+                if each is not None:
+                    each(i, system, result, asked)
+                if r == 0:
+                    if kept:
+                        _share_ticks(kept[0][1], result)
+                    kept.append((system, result))
+                else:
+                    result.traces, result.time = {}, None
+                    others.append(result)
     finally:
         _DESIGNS_OF_RUN = None
-    asked = done[0][2]
-    done = [(s, r) for s, r, _a in done]
-    (system, result), rest = done[0], done[1:]
+    (system, result), rest = kept[0], kept[1:]
     out = SystemResult(script, system, result, asked,
-                       step=(name, values) if step is not None else None, runs=rest,
-                       runtime=time.time() - t_start)
+                       step=(names, rows) if step is not None else None, runs=rest,
+                       runtime=time.time() - t_start, averages=averages,
+                       others=others)
     # per signal the integer master ticks and the values (Specs 6.9.6); a
     # stepped run keeps one block per run
     arrays = {}
-    for i in range(len(done)):
-        tag = "" if step is None else ":run%d" % i
+    for i in range(len(kept)):
+        tag = "" if len(kept) == 1 else ":run%d" % i
         for sig in out._ticks[i]:
             arrays[sig + tag + ":tick"] = out._ticks[i][sig]
             arrays[sig + tag + ":value"] = out._values[i][sig]
     if step is not None:
-        arrays[name + ":step"] = np.asarray(values, dtype=float)
+        for j, n in enumerate(names):
+            arrays[n + ":step"] = np.asarray(rows, dtype=float)[:, j]
     np.savez(os.path.join(results, stem + ".signals.npz"), **arrays)
     return out
 
 
+def _averages(value):
+    """The number of averages as an integer of at least 1."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    if number != value or number < 1:
+        raise ValueError("averages=%r: the number of averages must be a whole "
+                         "number of at least 1" % (value,))
+    return number
+
+
+def _available_memory():
+    """The memory a program can still use, in bytes, or None when the
+    system does not tell. Linux: MemAvailable of /proc/meminfo. Windows:
+    the available physical memory."""
+    try:
+        with open("/proc/meminfo") as handle:
+            for line in handle:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import ctypes
+
+        class _Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong),
+                        ("total_phys", ctypes.c_ulonglong),
+                        ("avail_phys", ctypes.c_ulonglong),
+                        ("total_page", ctypes.c_ulonglong),
+                        ("avail_page", ctypes.c_ulonglong),
+                        ("total_virtual", ctypes.c_ulonglong),
+                        ("avail_virtual", ctypes.c_ulonglong),
+                        ("avail_extended", ctypes.c_ulonglong)]
+        status = _Status()
+        status.length = ctypes.sizeof(_Status)
+        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return int(status.avail_phys)
+    except (AttributeError, OSError, ImportError):
+        pass
+    return None
+
+
+#: The part of the available memory that the records of one instruction may
+#: take. The rest is for the editor and the other programs.
+_MEMORY_SHARE = 0.5
+
+
+def _check_memory(system, n_ticks, records, averaged):
+    """Refuse a run whose records do not fit in memory, before it starts
+    (Anton, 2026-12-10: records of 10 million samples and four signals,
+    16 of them, needed more than the 30 GB of the machine, and the program
+    was killed without a message).
+
+    In words, with the numbers measured on 2026-12-10. One record takes 32
+    bytes per sample of a stored signal: its tick, its value, its time and
+    the value in its trace. A noise source holds its sequence, 8 bytes per
+    sample. With a driven reference clock the record has its own time, 16
+    bytes per sample. *records* is the number of records in memory at the
+    same time. Beside them, a spectrum (*averaged*) takes 64 bytes per
+    sample for the transform of one signal, and a system run stacks the
+    values of its runs into one dataset, 8 bytes per sample."""
+    def samples(fn):
+        dom = _domain_of(system, fn)
+        period = (system.clocks.period(dom)
+                  if dom in system.clocks.domains else 1)
+        return int(n_ticks) // max(int(period), 1) + 1
+
+    sizes = [samples(fn) for fn, _out in system.stored]
+    if not sizes:
+        return
+    noise = sum(samples(fn) for fn in system.functions
+                if getattr(fn, "waveform", None) == "noise")
+    per_record = 32 * sum(sizes) + 8 * noise
+    if system.clock_source is not None:
+        per_record += 16 * max(sizes)
+    needed = records * per_record
+    needed += 64 * max(sizes) if averaged else 8 * sum(sizes) * records
+    available = _available_memory()
+    if available is None or needed <= _MEMORY_SHARE * available:
+        return
+    raise ValueError(
+        "the records need about %.1f GB and %.1f GB are available. The run "
+        "is not started. Take a shorter run, fewer stored signals or fewer "
+        "step values. Closing plot windows that show data of previous runs "
+        "frees memory too. (%d stored signal%s of up to %s samples.)"
+        % (needed / 1e9, available / 1e9, len(sizes),
+           "" if len(sizes) == 1 else "s", "{:,}".format(max(sizes))))
+
+
+def _share_ticks(first, result):
+    """Let the signals of *result* use the tick arrays of *first* where they
+    are equal. The samples of every realization lie on the same master
+    ticks, so one array serves all of them."""
+    for name, (ticks, values) in list(result.traces.items()):
+        reference = first.traces.get(name)
+        if reference is None:
+            continue
+        if ticks.shape == reference[0].shape and np.array_equal(ticks, reference[0]):
+            result.traces[name] = (reference[0], values)
+
+
 def _build_and_run(build, run_params, ticks, t_end, store, signals, resume,
-                   results, run_stem, jit):
+                   results, run_stem, jit, realization=0, check=None):
     """One run of a run instruction: build the system for *run_params*,
-    register the stored signals, run. Returns ``(system, result,
-    asked)``."""
+    register the stored signals, run. *realization* is the index of this
+    run among the averages of a spectrum. With *check*, ``(records,
+    averaged)``, the memory is checked first (``_check_memory``). Returns ``(system, result, asked)``."""
     try:
         system = build(params=run_params)
     except TypeError as exc:
@@ -2357,27 +3265,67 @@ def _build_and_run(build, run_params, ticks, t_end, store, signals, resume,
                             "(the Create run script instruction, or "
                             "makeCircuit)") from exc
         system = build()
+    system.realization = realization
     if (ticks is None) == (t_end is None):
         raise ValueError("give the run length as ticks or as t_end")
+    # the run length of THIS run: a number, or an expression in the
+    # parameters of the run, resolved per step value (Specs 21.2.a)
+    ticks = _run_length(system, ticks, "ticks")
+    t_end = _run_length(system, t_end, "t_end")
     n_ticks = ticks
     by_time = None
     if n_ticks is None:
         n_ticks = int(round(float(t_end) / system.clocks.master_tick))
-        if system.clock_source is not None:
-            # the tick duration follows a signal: the run stops by time,
-            # the tick count is a cap of twice the nominal (Specs 15.2)
-            by_time = float(t_end)
-            n_ticks = 2 * n_ticks + 1
     if int(n_ticks) < 1:
         raise ValueError("the run length is %d master ticks; a run needs at "
                          "least one (the master tick is %g s)"
                          % (int(n_ticks), system.clocks.master_tick))
+    if ticks is None and system.clock_source is not None:
+        # the tick duration follows a signal: the run stops by time, and the
+        # tick count is a cap of twice the nominal (Specs 15.2). The cap is
+        # applied AFTER the refusal above: every system clock is driven
+        # since 2026-12-01, and 2 n + 1 turned a t_end of no ticks into a
+        # run of one
+        by_time = float(t_end)
+        n_ticks = 2 * n_ticks + 1
     asked = _store(system, store, signals)
+    if check is not None:
+        _check_memory(system, n_ticks, *check)
     start = load_state(system, results, run_stem) if resume else 0
     result = run(system, start + n_ticks, results=results, stem=run_stem,
                  start=start, jit=jit, t_end=by_time)
     result.traces = {asked.get(k, k): v for k, v in result.traces.items()}
     return system, result, asked
+
+
+def _run_length(system, value, what):
+    """The run length *value* (``ticks`` or ``t_end``, as *what* says) as a
+    number: a number as it is, a text in SLiCAP notation, or an expression
+    in the parameters of the run, resolved in the scope of *system*
+    (Specs 21.2). ``ticks`` must be a whole number of at least 1, ``t_end``
+    a positive time. None stays None."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        from SLiCAP.SLiCAPlex import _scale_float
+        try:
+            value = _scale_float(value.strip())
+        except ValueError:
+            if system.scope is None:
+                raise ValueError("%s=%r names parameters, but the run script "
+                                 "keeps no parameters: regenerate it (the "
+                                 "Create run script instruction, or "
+                                 "makeCircuit)" % (what, value)) from None
+            value = system.scope(value, what)
+    value = float(value)
+    if what == "ticks":
+        if value != int(round(value)) or value < 1:
+            raise ValueError("ticks=%g: the run length in master ticks must be "
+                             "a whole number of at least 1" % value)
+        return int(round(value))
+    if value <= 0.0:
+        raise ValueError("t_end=%g: the run length must be a positive time" % value)
+    return value
 
 
 def _store(system, store, signals):
@@ -2398,7 +3346,10 @@ def _store(system, store, signals):
                              "never changes: there is nothing to record"
                              % (name, fn_name))
         system.store(fn_name, out)
-        asked[ref] = str(name)
+        # against the net's KEY, not against "block.output": a named net
+        # is the key of its trace (Specs 18.12.1), and the alias asked for
+        # in the instruction must still find it
+        asked[system.net(fn_name, out).key] = str(name)
     return asked
 
 
@@ -2412,11 +3363,14 @@ def runSystem(script, ticks=None, t_end=None, store=(), resume=False,
                    project root
     :type script: str
 
-    :param ticks: the run length in master ticks
-    :type ticks: int
+    :param ticks: the run length in master ticks: a number, or a text with
+                  a number in SLiCAP notation or an expression in the
+                  parameters of the run, resolved per step value
+    :type ticks: int, str
 
-    :param t_end: the run length in seconds, instead of *ticks*
-    :type t_end: float
+    :param t_end: the run length in seconds, instead of *ticks*, given as
+                  *ticks* is: ``t_end="T_run"``
+    :type t_end: float, str
 
     :param store: the signals to store by their names in the diagram:
                   the label of the wire, or ``"<block>.<output>"``, which
@@ -2470,6 +3424,156 @@ def runSystem(script, ticks=None, t_end=None, store=(), resume=False,
     return result
 
 
+def _spectrum_domain(run, signals):
+    """The clock domain of the signals of a spectrum: one spectrum has one
+    frequency axis."""
+    domains = sorted({run._domain[name] for name in signals})
+    if len(domains) != 1:
+        raise ValueError("runSpectrum: the signals lie in several clock "
+                         "domains (%s). Give signals of one domain, and put "
+                         "the others in store=" % ", ".join(domains))
+    return domains[0]
+
+
+def runSpectrum(script, signals, ticks=None, t_end=None, averages=1, store=(),
+                window="hanning", order=None, start=None, stop=None,
+                density=True, jit="auto", results=None, stem=None, params=None,
+                step=None):
+    """The averaged spectral density of a system run.
+
+    The system is run *averages* times, with the sequence of every noise
+    source another one in each run. Each run is transformed with
+    ``sl.makeSpectrum()`` and its squared density is added to a running
+    sum. The result is the mean. Its bin width is one over the length of
+    one run, and the scatter of a noise floor drops by one over the square
+    root of *averages*. Only one record is in memory at a time, apart from
+    the first run of every step value, which is kept in the result.
+
+    :param script: the run script, as for :func:`runSystem`
+    :type script: str
+
+    :param signals: the signals to transform, by their names in the
+                    diagram. They lie in one clock domain
+    :type signals: list, str
+
+    :param ticks: the length of one run, as for :func:`runSystem`
+    :type ticks: int, str
+
+    :param t_end: the length of one run in seconds, instead of *ticks*
+    :type t_end: float, str
+
+    :param averages: the number of runs
+    :type averages: int
+
+    :param store: further signals to keep in the record of the first run,
+                  not transformed
+    :type store: list, str
+
+    :param window: the FFT window, as for ``sl.makeSpectrum()``
+    :type window: str
+
+    :param order: the shape of the gaussian window
+    :type order: float, NoneType
+
+    :param start: the first time to transform, to leave the settling out
+    :type start: str, float, NoneType
+
+    :param stop: the last time, as *start*
+    :type stop: str, float, NoneType
+
+    :param density: True for a squared density per Hz, "amplitude" for an
+                    amplitude density per square root of Hz. The mean is
+                    taken of the squared densities in both cases
+    :type density: bool, str
+
+    :param jit: as for :func:`runSystem`
+    :type jit: str, bool
+
+    :param results: the results folder, default ``ini.results_path``
+    :type results: str
+
+    :param stem: the file stem in the results folder, default the script's
+    :type stem: str
+
+    :param params: values of parameters, as for :func:`runSystem`
+    :type params: dict
+
+    :param step: a parameter step, as for :func:`runSystem`: one averaged
+                 spectrum per value
+    :type step: dict
+
+    :return: the spectra, a frequency-domain dataset as
+             ``sl.makeSpectrum()`` gives it. Its attribute ``record`` is
+             the result of the first run (of every step value), as
+             :func:`runSystem` returns it. ``results/<stem>.signals.npz``
+             holds the same record
+    :rtype: SLiCAPtraces.dataset
+
+    :Example:
+
+    >>> SP1 = sl.runSpectrum("pll", ["out"], t_end="T_run", averages=16,
+    ...                      start="1m")
+    >>> T1 = sl.make_traces(sl.makeDataset({"PLL": SP1}), ["dB_10(PLL.out)"])
+    >>> TR1 = SP1.record.traces                # the first run, against time
+    """
+    from SLiCAP.SLiCAPtraces import makeSpectrum, dataset
+    averages = _averages(averages)
+    if density is not True and density != "amplitude":
+        raise ValueError("runSpectrum: density is True or \"amplitude\"; the "
+                         "mean of complex amplitude spectra is not defined")
+    signals = [signals] if isinstance(signals, str) else list(signals or ())
+    if not signals:
+        raise ValueError("runSpectrum: give at least one signal to transform")
+    store = [store] if isinstance(store, str) else list(store or ())
+    recorded = signals + [name for name in store if name not in signals]
+    module, path = _load_script(script)
+    sums = {}                # step value index -> (frequency, {signal: sum})
+
+    def add(i, system, result, asked):
+        run = SystemResult(script, system, result, asked)
+        data = run.dataset(_spectrum_domain(run, signals))
+        one = makeSpectrum(data, signals, window, order, start, stop,
+                           density=True)
+        frequency = np.asarray(one.x_data)
+        if i not in sums:
+            sums[i] = (frequency, {name: np.array(one.signals[name])
+                                   for name in signals})
+            return
+        grid, total = sums[i]
+        if grid.shape != frequency.shape or not np.allclose(grid, frequency):
+            raise ValueError("runSpectrum: the runs ended at different "
+                             "lengths, so their spectra cannot be averaged")
+        for name in signals:
+            total[name] += one.signals[name]
+
+    record = _execute(path, module.build, ticks, t_end, recorded, False, jit,
+                      results, stem, getattr(module, "SIGNALS", None),
+                      params, step, averages, each=add)
+    grids = [sums[i][0] for i in range(len(sums))]
+    spectra = {}
+    for name in signals:
+        rows = [sums[i][1][name] / averages for i in range(len(sums))]
+        if density == "amplitude":
+            rows = [np.sqrt(row) for row in rows]
+        spectra[name] = rows
+    # one curve; or one per step value, stacked when they share their
+    # frequencies and ragged when they do not (a stepped clock or run length)
+    same = all(g.shape == grids[0].shape and np.allclose(g, grids[0])
+               for g in grids)
+    frequency = grids[0] if same else grids
+    for name, rows in spectra.items():
+        if not record.step:
+            spectra[name] = rows[0]
+        elif same:
+            spectra[name] = np.vstack(rows)
+    run_params, step_params = record._dataset_params()
+    out = dataset("frequency", frequency, spectra, step_params, run_params,
+                  units={"frequency": "Hz"})
+    out.record = record
+    print(record.report(head="runSpectrum %s" % path.name))
+    return out
+
+
 def run_main(build, argv, stem="system", signals=None):
     """The command-line run of a run script: ``python <stem>.py <ticks>
     <signal> ...`` from the project root, or ``--t-end <seconds>`` instead
@@ -2485,7 +3589,8 @@ def run_main(build, argv, stem="system", signals=None):
                         help="run length in master ticks")
     parser.add_argument("signals", nargs="*",
                         help="signals to store, <block>.<output>")
-    parser.add_argument("--t-end", type=float, help="run length in seconds")
+    parser.add_argument("--t-end", help="run length in seconds: a number or "
+                        "an expression in the parameters of the run")
     parser.add_argument("--python", action="store_true",
                         help="plain Python, no compilation")
     parser.add_argument("--resume", action="store_true",

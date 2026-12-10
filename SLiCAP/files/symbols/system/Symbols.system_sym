@@ -79,55 +79,60 @@
     </g>
 <g id="CLK"
        data-prefix="CLK"
-       data-nodes="clk"
-       data-params="f_ref|1e6|1|1"
-       data-types="clk:clock"
-       data-dirs="clk:out"
-       data-description="Reference clock: f_ref in Hz, the root of the clock tree">
-
-       <rect x="-20" y="-10" width="40" height="20" fill="none" stroke="black" stroke-width="1"/>
-       <!-- clock waveform -->
-       <polyline points="-14 5  -14 -5  -8 -5  -8 5  -2 5  -2 -5  4 -5  4 5  10 5  10 -5  14 -5" fill="none" stroke="black" stroke-width="1"/>
+       data-nodes="f clk te"
+       data-params=""
+       data-types="f:float64 clk:clock te:float64"
+       data-dirs="f:in clk:out te:in"
+       data-show-pinnames="f te"
+       data-description="Reference clock, the root of the clock tree. Its frequency in Hz is the signal on its input f, which must be driven: a constant (CONST, prefix K) for a fixed frequency (Specs 15.1). te is the timing error of its domain in s, a late edge positive (Specs 18.13). The domain reads no error when te is left open">
+       <!-- ONE clock symbol since 2026-12-01 (Anton): the frequency is
+            the signal on f. TWO SYMBOLS, CLK and CLKF, were the form of
+            2026-11-20 and were REPLACED. THE PARAMETER f_ref was kept
+            beside the input on the morning of 2026-12-01 and was
+            REMOVED the same day (Anton: "remove f_ref; the sheet reads
+            the constant driving f"): one authority for the frequency.
+            The clock chain runs left to right on the row of f and clk;
+            the timing error comes in on the left below it, where a
+            second input fits without moving f or clk. Both pins kept
+            their place through the merge.
+            The editor draws the names of f and te, so that they sit
+            where the pin names of every other block sit
+            (data-show-pinnames). THE NAMES AS <text> IN THIS ARTWORK
+            were the form of 2026-11-20 and were REPLACED on 2026-12-01
+            (Anton: "the alignment of f and te is not as with other
+            symbols"): the artwork cannot know the editor's font or its
+            margin. clk is left out of the list: its name would take
+            x 1.4 to 14, and the waveform needs that room. -->
+       <rect x="-20" y="-10" width="40" height="30" fill="none" stroke="black" stroke-width="1"/>
+       <!-- clock waveform, right of the names of f and te (which end at
+            x = -5.6) and left of the output arrowhead -->
+       <polyline points="-4 5  -4 -5  -1 -5  -1 5  2 5  2 -5  5 -5  5 5  8 5  8 -5  11 -5" fill="none" stroke="black" stroke-width="1"/>
+       <!-- the frequency input: stub and arrowhead into the box -->
+       <line x1="-30" y1="0" x2="-20" y2="0" stroke="black" stroke-width="1"/>
+       <polygon points="-16 0  -20 -2  -20 2" fill="black" stroke="none"/>
        <!-- output pin with its arrowhead -->
        <line x1="20" y1="0" x2="30" y2="0" stroke="black" stroke-width="1"/>
        <polygon points="20 0  16 -2  16 2" fill="black" stroke="none"/>
-
-       <!-- Pins -->
-       <circle cx="30" cy="0" r="0.5" class="node" data-node="clk" />
-    </g>
-<g id="CLKF"
-       data-prefix="CLK"
-       data-nodes="f clk"
-       data-params=""
-       data-types="f:float64 clk:clock"
-       data-dirs="f:in clk:out"
-       data-show-pinnames="true"
-       data-description="Driven reference clock: the frequency in Hz on its input f, read every tick, the root of the clock tree; its value at the start of the run is the nominal one (Specs 15.1; Anton, 2026-11-20: a symbol of its own, the input gives the value)">
-       <!-- a block like the function blocks: the pin names inside, no
-            waveform (Anton, 2026-11-20: "the symbol identifier says what
-            it is") -->
-       <!-- the size of the constant's box (Anton, 2026-11-20) -->
-       <rect x="-20" y="-10" width="40" height="20" fill="none" stroke="black" stroke-width="1"/>
-       <!-- the frequency input, a signal pin: stub and arrowhead into the box -->
-       <line x1="-30" y1="0" x2="-20" y2="0" stroke="black" stroke-width="1"/>
-       <polygon points="-16 0  -20 -2  -20 2" fill="black" stroke="none"/>
-       <!-- the clock output -->
-       <line x1="20" y1="0" x2="30" y2="0" stroke="black" stroke-width="1"/>
-       <polygon points="20 0  16 -2  16 2" fill="black" stroke="none"/>
+       <!-- the timing error, under the frequency -->
+       <line x1="-30" y1="10" x2="-20" y2="10" stroke="black" stroke-width="1"/>
+       <polygon points="-16 10  -20 8  -20 12" fill="black" stroke="none"/>
 
        <!-- Pins -->
        <circle cx="-30" cy="0" r="0.5" class="node" data-node="f" />
        <circle cx="30" cy="0" r="0.5" class="node" data-node="clk" />
+       <circle cx="-30" cy="10" r="0.5" class="node" data-node="te" />
     </g>
+
 <g id="CLKNODE"
        data-prefix="CN"
-       data-nodes="in out"
+       data-nodes="in out te"
        data-params="m|1|1|1;d|1|1|1;phase|0|1|1"
-       data-types="in:clock out:clock"
-       data-dirs="in:in out:out"
-       data-description="Clock node: the parent clock times m, divided by d; phase in master ticks">
+       data-types="in:clock out:clock te:float64"
+       data-dirs="in:in out:out te:in"
+       data-show-pinnames="te"
+       data-description="Clock node: the parent clock times m, divided by d. phase is in master ticks. te is the timing error of this domain in s, a late edge positive (Specs 18.13). It needs a block clocked by this node, and an open te means no error">
 
-       <rect x="-20" y="-10" width="40" height="20" fill="none" stroke="black" stroke-width="1"/>
+       <rect x="-20" y="-10" width="40" height="30" fill="none" stroke="black" stroke-width="1"/>
        <!-- the factor the node applies: m / d (Anton, 2026-11-17: the
             symbol must say what m and d are) -->
        <text x="0" y="0" dominant-baseline="middle" text-anchor="middle" font-size="8">m/d</text>
@@ -137,10 +142,20 @@
        <line x1="20" y1="0" x2="30" y2="0" stroke="black" stroke-width="1"/>
        <polygon points="20 0  16 -2  16 2" fill="black" stroke="none"/>
 
+       <!-- the timing error, under the clock input (2026-12-01;
+            it was named e and came from below until then). Its name is
+            drawn by the editor, like every other pin name on the sheet
+            (data-show-pinnames); in and out are left out of the list,
+            the two arrows and m/d say what they are -->
+       <line x1="-30" y1="10" x2="-20" y2="10" stroke="black" stroke-width="1"/>
+       <polygon points="-16 10  -20 8  -20 12" fill="black" stroke="none"/>
+
        <!-- Pins -->
        <circle cx="-30" cy="0" r="0.5" class="node" data-node="in" />
        <circle cx="30" cy="0" r="0.5" class="node" data-node="out" />
+       <circle cx="-30" cy="10" r="0.5" class="node" data-node="te" />
     </g>
+
 <g id="PROBE"
        data-prefix="PR"
        data-nodes="in"

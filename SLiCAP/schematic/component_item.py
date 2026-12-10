@@ -28,7 +28,7 @@ def _pin_name_font(style) -> QFont:
 
 def draw_subckt_pin_names(painter, nodes, pins, rotation=0.0,
                           h_flip=False, v_flip=False, style=None,
-                          box=None) -> None:
+                          box=None, only=None) -> None:
     """Draw subcircuit pin names just inside the outline, one per pin.
 
     Each name is counter-transformed so it stays horizontal and unmirrored under
@@ -38,14 +38,15 @@ def draw_subckt_pin_names(painter, nodes, pins, rotation=0.0,
     2026-11-18: the room is the same for every pin.)
 
     *box* is the symbol's outline (Symbol.pin_box), from which
-    pin_sides() takes the side of each pin.
+    pin_sides() takes the side of each pin. *only* is the symbol's
+    Symbol.pinnames_shown: the pins that get a name, or None for all.
     """
     style = style or default_style()
     ct = _counter_transform(rotation, h_flip, v_flip)
     painter.save()
     painter.setPen(style.SYMBOL_TEXT_COLOR)
     painter.setFont(_pin_name_font(style))
-    for name, ax, ay in subckt_pin_name_anchors(nodes, pins, box, style):
+    for name, ax, ay in subckt_pin_name_anchors(nodes, pins, box, style, only):
         painter.save()
         painter.translate(ax, ay)
         painter.setTransform(ct, True)
@@ -54,10 +55,12 @@ def draw_subckt_pin_names(painter, nodes, pins, rotation=0.0,
     painter.restore()
 
 
-def subckt_pin_name_anchors(nodes, pins, box=None, style=None) -> list:
+def subckt_pin_name_anchors(nodes, pins, box=None, style=None, only=None) -> list:
     """The centre of every pin name, ``(name, x, y)`` in symbol coordinates:
     just inside the outline, grown inward from the edge of the pin's side
-    (pin_sides), so that a name never pokes out of the box.
+    (pin_sides), so that a name never pokes out of the box. *only* names
+    the pins that get a name (Symbol.pinnames_shown), None for all; the
+    others keep their place in the side rule and get no entry.
 
     ONE placement for the canvas (draw_subckt_pin_names) and the export
     (export.py). The export wrote no pin names until 2026-11-21: the canvas
@@ -67,6 +70,8 @@ def subckt_pin_name_anchors(nodes, pins, box=None, style=None) -> list:
     fm = QFontMetricsF(_pin_name_font(style))
     anchors = []
     for (px, py), name, side in zip(pins, nodes, pin_sides(pins, box)):
+        if only is not None and name not in only:
+            continue
         out = -1.0 if side in ("left", "top") else 1.0     # away from the box
         if side in ("left", "right"):
             edge = px - out * _SUBCKT_STUB
@@ -1320,6 +1325,7 @@ class ComponentItem(_ViewBoxSvgItem):
                 self.symbol.pins,
                 self.rotation(), self.h_flip, self.v_flip,
                 style=style, box=self.symbol.pin_box,
+                only=self.symbol.pinnames_shown,
             )
 
         # Dashed leader lines from the symbol centre to its attribute labels,

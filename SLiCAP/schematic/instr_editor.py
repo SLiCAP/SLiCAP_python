@@ -317,19 +317,24 @@ class InstrEditor(QDockWidget):
                     default = str(project.project_root())
             except Exception:
                 pass
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Save instruction file", default,
-            "Python files (*.py);;All files (*)",
-        )
-        if not path:
-            return
-        p = Path(path)
-        if p.suffix.lower() != ".py":
-            p = p.with_suffix(".py")
-        clash = run_script_clash(p)
-        if clash:
+        # A name that clashes with a schematic is reported and the dialog
+        # opens again with that name, so it can be edited. Only Cancel
+        # ends the loop (Anton, 2026-12-09).
+        while True:
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Save instruction file", default,
+                "Python files (*.py);;All files (*)",
+            )
+            if not path:
+                return
+            p = Path(path)
+            if p.suffix.lower() != ".py":
+                p = p.with_suffix(".py")
+            clash = run_script_clash(p)
+            if not clash:
+                break
             QMessageBox.warning(self, "Save instruction file", clash)
-            return
+            default = str(p)
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(self.text(), encoding="utf-8")

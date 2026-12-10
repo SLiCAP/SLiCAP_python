@@ -254,9 +254,22 @@ def _include_lines(lib_item, root) -> list[str]:
             for _d, path, _c, _exists in lib_item.resolved_entries(root)]
 
 
+def _name_errors(names, where: str) -> list[str]:
+    """The reasons SLiCAPlex.check_name() gives for *names* in the dialect
+    "ngspice", each prefixed by *where* (NAMES.md N.3.b)."""
+    from SLiCAP.SLiCAPlex import check_name
+    reasons = [check_name(str(n).strip().strip("{}"), "ngspice") for n in names
+               if str(n).strip()]
+    return ["{0}: {1}".format(where, r) for r in reasons if r]
+
+
 def _ngspice_param_lines(param_item, exclude=None) -> list[str]:
     """A parameter block in NGspice notation; a value the notation cannot
-    express is a netlist error, not a crash."""
+    express, or a name NGspice cannot take, is a netlist error, not a
+    crash."""
+    errors = _name_errors([n for n, _v in param_item.params], "parameter block")
+    if errors:
+        raise NetlistError(errors)
     try:
         return param_item.param_lines(exclude=exclude, value_fn=_param_text)
     except ValueError as exc:
@@ -348,6 +361,9 @@ def build_ngspice_subckt(
     if ports:
         subckt += " " + " ".join(ports)
     if params:
+        errors = _name_errors([k for k, _v in params], "subcircuit default")
+        if errors:
+            raise NetlistError(errors)
         # .subckt defaults are bare (the body references them as {name}); only
         # the SLiCAP->NGspice scale-factor notation needs translating here.
         try:

@@ -27,6 +27,21 @@ directly.  The editor generates a small ``main.py`` beside it that calls
 itself stays import-safe: it has no side effects of its own and can be reused
 from another script.
 
+The **Design data** panel shows the results of the file you run. It also
+shows the results of every Python file of the project that this file imports,
+directly or indirectly. Each file has its own entry. A file without design
+data, such as a module with only functions, has no entry. When the run stops
+with an error, the panel shows the imported files that finished.
+
+.. important::
+
+   Run only one SLiCAP script at a time in a project. This applies to the
+   GUI and to a terminal. All scripts of a project share the file
+   ``SLiCAP.ini`` and the HTML report. A second script that runs at the same
+   time can stop with ``KeyError: 'project'``, and it can reset
+   ``SLiCAP.ini``.
+
+
 The main script
 ===============
 

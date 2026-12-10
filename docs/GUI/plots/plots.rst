@@ -75,9 +75,17 @@ What each kind of result offers:
      - ``H_fs`` and ``H_fz``, the frequency responses of the Laplace and the
        z-transfer; ``impulse`` and ``stepResp``, the sampled responses
      - a range you give; in time the samples k·Ts
+   * - Spectrum of a system run (``sl.makeSpectrum``, ``sl.runSpectrum``)
+     - the signals it transformed, under their own names, such as
+       ``SP1.F2.I``
+     - the frequency bins of the transform
    * - Expression in s, f or t from the Design data
      - its own name
      - a range you give
+   * - Data file in ``csv/`` (``sl.csv2dataset``)
+     - the signals of the file, such as ``DATA_meas.H``, and its
+       parameters
+     - those of the file
 
 An NGspice or system run is **data**: it has its own points. A SLiCAP
 result, a filter or an expression is a **function**: it is evaluated at the
@@ -89,6 +97,12 @@ points you ask for. The two combine:
   the expression that models it, or the difference between the two.
 * Data of several runs combine only when they lie on the same points.
 * A function applies to every run of stepped data.
+* The runs of a stepped system run can lie on different points, for
+  example when the run length or the clock frequency is stepped. A goal
+  function then reduces each run on its own points, and each run gives a
+  trace of its own. An expression that combines the runs is refused,
+  because it would combine values of different points. Such a result
+  cannot be combined with other results either.
 * Whether the combination means something is your responsibility. The
   dialog checks the x variable only, not the units.
 
@@ -102,6 +116,37 @@ its samples.
 When a trace uses a system run, :guilabel:`X axis of the system run:`
 chooses the x axis: time, the master tick, or the sample index of the
 clock domain.
+
+Data from a project script
+--------------------------
+
+A project script can compute data that the instruction files cannot, and
+hand it to the traces as a data file. The script writes it with
+``sl.dataset2csv()`` to the ``csv/`` folder of the project:
+
+.. code-block:: python
+
+   f = np.logspace(3, 6, 50)
+   H = 1/(1 + 1j*f/2e4)
+   sl.dataset2csv(sl.dataset("frequency", f, {"H": H},
+                             units={"frequency": "Hz", "H": "V/V"},
+                             params={"f_p": 2e4}), "meas.csv")
+
+A data file holds one run. Its first line starts with ``SLiCAP dataset``,
+so it is never taken for a specification file, and a specification file is
+never taken for a data file. The second line names the columns, the
+abscissa first, and the third line holds their units. A complex signal is
+written as two columns, ``H:re`` and ``H:im``. The parameters of the run
+are on the first line.
+
+The dialog lists every data file of ``csv/`` as a result, named
+``DATA_<file name>``, such as ``DATA_meas``. When a trace uses it, the
+dialog adds the line ``DATA_meas = sl.csv2dataset("meas.csv")`` to the
+instruction file. :menuselection:`Instruction --> Import data file…` adds
+that line under a name of your choice, without a trace.
+
+``sl.csv2traces()`` reads a data file as well, and gives one trace per
+signal. It still reads the older files of x/y column pairs.
 
 Python names for simulated signals
 ----------------------------------
@@ -200,6 +245,62 @@ Below the tabs the dialog shows why the statement cannot be written yet,
 for example a missing range, and a preview of what it writes.
 :guilabel:`Add instruction` writes the trace set and the measurements.
 
+Spectrum of a system run
+========================
+
+:menuselection:`Instruction --> Create / edit spectrum…`, in the Instruction
+menu of a system diagram, writes one statement:
+
+.. code-block:: python
+
+   SP1 = sl.makeSpectrum(R1.dataset("ref"), ["F2.I"], window="flattop",
+                         density=True, start="10m", stop="20m")
+
+It transforms the stored signals of ONE clock domain into their spectra.
+The result is a frequency-domain source like any other: trace sets and
+measurements read it as ``SP1.F2.I``, and the time record of the run stays
+available beside it.
+
+Run the instruction file once before you compose a spectrum. The clock
+domain of a signal follows from the run.
+
+The fields:
+
+* :guilabel:`Dataset name`: its variable, ``SP1`` by default.
+* :guilabel:`System run` and :guilabel:`Clock domain`: whose signals are
+  transformed. The signals of one statement lie in one domain.
+* :guilabel:`Signals`: the stored signals of that domain. A spectrum has no
+  meaning for every signal: a counter or a wrap count is not a waveform,
+  and a phase wrapped to [-pi, pi) is a sawtooth.
+* :guilabel:`Window`: the FFT window, with the names of the NGspice
+  instruction. "hanning" is the default. "flattop" reads the amplitude of a
+  tone most accurately. :guilabel:`Gaussian order` applies to the gaussian
+  window only: the number of standard deviations between its centre and its
+  edge.
+* :guilabel:`Result`: an amplitude spectrum, which is complex and takes
+  ``mag()``, ``phase()`` and ``dB_20()``. A squared density per Hz takes
+  ``dB_10()`` and the goal function ``RMS_NOISE()``. An amplitude density
+  per square root of Hz takes ``dB_20()``. It is written as
+  ``density="amplitude"``. ``RMS_NOISE()`` is not for it.
+* :guilabel:`Start time` and :guilabel:`Stop time`: the piece of the record
+  to transform, in SLiCAP notation. Leave them empty for the whole record.
+  They are what leaves the settling out.
+
+A run with :guilabel:`Averages` above 1 in the Run dialog holds K
+independent runs. The spectrum of such a run is the mean of the K spectra,
+with the same bin width. It needs one of the two densities as its
+:guilabel:`Result`.
+
+The bin width is one over the length of the transformed piece. The number
+of points is not a field: it follows from the record.
+
+The NGspice transient has an FFT of its own, under
+:guilabel:`Post-processing` in its analysis dialog. That one REPLACES the
+time result of the run, because an NGspice transient is not equally spaced
+and has to be linearized before it can be transformed. A system run is
+equally spaced by construction, so its spectrum is a second object next to
+the record.
+
 Axes
 ====
 
@@ -277,6 +378,17 @@ row spans the full width. The cells of a span must form a rectangle.
 Three options complete the figure: :guilabel:`show` opens a plot window
 when the file runs, :guilabel:`save in img/` writes the files, and
 :guilabel:`A/B cursors` puts two cursors in the plot window.
+
+Opening a figure again
+======================
+
+A figure does not have to be shown during the run. Double-click it in the
+Design data pane: it opens in a plot window with its cursors, without running
+the file again. The window can take a few seconds to appear.
+:guilabel:`Open image` in the right-click menu opens the saved image instead.
+
+Every figure is stored for this in ``results/<file name>.figure.npz``. A
+script opens a stored figure with ``sl.openFigure("<file name>")``.
 
 Editing
 =======

@@ -25,6 +25,13 @@ _SCALEFACTORS    =  {'y':'-24','z':'-21','a':'-18','f':'-15','p':'-12','n':'-9',
                     'u':'-6','m':'-3','k':'3','M':'6','G':'9','T':'12','P':'15'} #,
                     #'E':'18','Z':'21','Y':'24'}
 
+# The names of 'from sympy import *', as parse_expr imports them
+# (sympy/parsing/sympy_parser.py). This import is the costly part of the
+# namespace of a parse: 0.1 to 0.2 ms. It runs once, at import.
+_SYMPY_EXPORTS = {}
+exec('from sympy import *', _SYMPY_EXPORTS)
+_SYMPY_EXPORTS_NAMES = frozenset(_SYMPY_EXPORTS)
+
 # Names that sympy claims in its own namespace, but that a circuit designer
 # needs as ordinary parameters: Q (quality factor), beta and gamma (device
 # parameters), N, O, S, zeta, Lambda. Listing them here gives them back to the
@@ -51,16 +58,30 @@ _SCALEFACTORS    =  {'y':'-24','z':'-21','a':'-18','f':'-15','p':'-12','n':'-9',
 # mechanism for "this name is not yours to claim" and keeps both meanings.
 _SYMPY_NAMES = ("N", "O", "Q", "S", "beta", "gamma", "zeta", "Lambda")
 
+# The Python built-in functions that a SLiCAP expression uses as functions:
+# abs(x), pow(x, y), round(x), and max and min, which _sympy_namespace maps
+# to sp.Max and sp.Min.
+_BUILTINS_KEPT = ("abs", "max", "min", "pow", "round")
 
-# The names of 'from sympy import *', as parse_expr imports them
-# (sympy/parsing/sympy_parser.py). This import is the costly part of the
-# namespace of a parse: 0.1 to 0.2 ms. It runs once, at import.
-#
-# Up to 6.4.8 a string went through sp.sympify. That path cannot pass a
+# The other Python built-in functions are given back to the user in the
+# same way as _SYMPY_NAMES (NAMES.md N.2, Anton, 2026-12-05): dir, id, sum,
+# len, input, ... are circuit parameters inside an expression, or, written
+# with brackets, functions of the user's own. Before, '2*dir' raised an
+# AttributeError, because dir was the Python function. A built-in name that
+# sympy exports itself keeps sympy's meaning.
+# Refusing every built-in name as a parameter name was REJECTED
+# (2026-12-05): Python does not reserve them, and a designer uses id for a
+# drain current.
+_BUILTIN_NAMES = tuple(sorted(
+    name for name, obj in vars(builtins).items()
+    if isinstance(obj, types.BuiltinFunctionType)
+    and not name.startswith("_")
+    and name not in _BUILTINS_KEPT and name not in _SYMPY_EXPORTS_NAMES))
+
+
+# _SYMPY_EXPORTS above: up to 6.4.8 a string went through sp.sympify. That path cannot pass a
 # global_dict, so every parse ran this import again. REPLACED (2026-11-22):
 # it took more than half of makeCircuit for a netlist of 401 elements.
-_SYMPY_EXPORTS = {}
-exec('from sympy import *', _SYMPY_EXPORTS)
 
 
 def _sympy_namespace():
@@ -135,7 +156,7 @@ def _sympify(expr, rational=False, locals=None):
 
     :raises sympy.SympifyError: if a str cannot be parsed, as sp.sympify
     """
-    names = {name: _null for name in _SYMPY_NAMES}
+    names = {name: _null for name in _SYMPY_NAMES + _BUILTIN_NAMES}
     if locals is not None:
         names.update(locals)
     # A str subclass (numpy.str_) may have its own sympify conversion.
@@ -153,6 +174,65 @@ def _sympify(expr, rational=False, locals=None):
                           evaluate=global_parameters.evaluate)
     except (TokenError, SyntaxError) as exc:
         raise sp.SympifyError('could not parse %r' % expr, exc)
+
+# The reserved symbols of the SLiCAP manual: E, I and pi keep their
+# mathematical meaning (the decision at _SYMPY_NAMES), so a parameter of that
+# name would be read as the constant (NAMES.md N.1.c, Anton, 2026-12-05).
+_RESERVED_SYMBOLS = ("E", "I", "pi")
+
+# The names the NGspice expression parser reserves: its built-in functions
+# (manual version 46, 2.11.5), its verbose operators and its reserved words
+# (2.11.6). NGspice does not distinguish upper and lower case.
+_NGSPICE_RESERVED = frozenset((
+    "sqrt", "sin", "cos", "tan", "sinh", "cosh", "tanh", "asin", "acos",
+    "atan", "asinh", "acosh", "atanh", "arctan", "exp", "ln", "log", "abs",
+    "nint", "int", "floor", "ceil", "pow", "pwr", "min", "max", "sgn",
+    "ternary_fcn", "gauss", "agauss", "unif", "aunif", "limit", "var", "vec",
+    "not", "and", "or", "div", "mod",
+    "defined", "sqr", "log10", "time", "temper", "hertz"))
+
+#: the dialects of check_name()
+NAME_DIALECTS = ("slicap", "ngspice", "system")
+
+
+def check_name(name, dialect="slicap"):
+    """
+    The one rule for a parameter name (NAMES.md N.1).
+
+    A name is a letter followed by letters, digits and underscores. A
+    Python keyword (in, is, lambda, ...) is refused, because the expression
+    parser cannot read it. E, I and pi are refused, because they are the
+    constants of the SLiCAP manual. In the dialect "ngspice" the names that
+    NGspice reserves are refused as well, upper and lower case alike.
+
+    :param name: the parameter name
+    :type name: str
+    :param dialect: "slicap", "ngspice" or "system"
+    :type dialect: str
+    :return: "" for a valid name, else the reason, one sentence that names
+             the name
+    :rtype: str
+    """
+    import keyword
+    if dialect not in NAME_DIALECTS:
+        raise ValueError("check_name: dialect must be one of %s, not %r"
+                         % (", ".join(NAME_DIALECTS), dialect))
+    name = str(name)
+    if not re.fullmatch(r"[A-Za-z]\w*", name, re.ASCII):
+        return ("'%s' is not a valid parameter name: a name is a letter "
+                "followed by letters, digits and underscores." % name)
+    if keyword.iskeyword(name):
+        return ("'%s' cannot be a parameter name: it is a Python keyword."
+                % name)
+    if name in _RESERVED_SYMBOLS:
+        return ("'%s' cannot be a parameter name: it is a reserved symbol "
+                "of SLiCAP (E, I and pi are constants)." % name)
+    if dialect == "ngspice" and name.lower() in _NGSPICE_RESERVED:
+        return ("'%s' cannot be a parameter name in NGspice: NGspice "
+                "reserves '%s' (upper and lower case alike)."
+                % (name, name.lower()))
+    return ""
+
 
 def _scale_float(value):
     """Float value of a SLiCAP numeric literal with an optional scale factor

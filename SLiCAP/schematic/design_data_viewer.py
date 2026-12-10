@@ -10,6 +10,7 @@ Copy buttons put the LaTeX math string / the pprint text on the clipboard
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, Qt, QUrl, QTimer
@@ -99,6 +100,27 @@ _KIND_TITLES = {"result": "SLiCAP / NGspice result", "circuit": "Circuit",
 
 
 def open_figure(entry: dict, panel) -> None:
+    """Show a figure entry as a matplotlib window with its cursors.
+
+    The window is a process of its own, which draws the figure stored by the
+    run (``SLiCAPplots.openFigure``). A figure of a run without a stored
+    figure opens its saved image."""
+    root = getattr(panel, "_project_root", None)
+    if root is None:
+        return
+    from . import project
+    from .child_process import NO_WINDOW, python
+    name = entry.get("fileName", "")
+    stored = project.folder("results", root) / f"{name}.figure.npz"
+    if not stored.is_file():
+        open_image(entry, panel)
+        return
+    code = "import sys, SLiCAP as sl; sl.openFigure(sys.argv[1])"
+    subprocess.Popen([python(), "-c", code, name], cwd=str(root),
+                     stdout=subprocess.DEVNULL, creationflags=NO_WINDOW)
+
+
+def open_image(entry: dict, panel) -> None:
     """Open a figure entry's saved image with the desktop viewer — plots
     are always saved to the img folder, so no object is needed."""
     root = getattr(panel, "_project_root", None)

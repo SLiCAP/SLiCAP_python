@@ -9,9 +9,9 @@ source of truth, this is a viewer over a rebuildable index).
 - Shows ONLY what was run in THIS session (Anton, 2026-07-11): the
   manifest on disk may hold sections from earlier sessions, but those
   objects are not "available" — the panel stays empty on project open and
-  a section appears once its script has been run (any script, not
-  necessarily the project's main one; ``mark_run()``).
-- One top-level item per instruction file (the manifest section); greyed
+  a section appears once its file has been run, or imported by a file
+  that was run (``mark_run()``).
+- One top-level item per Python file (the manifest section); greyed
   when the current file no longer hashes to the recorded run (stale).
 - Variables filtered by the object kinds enabled in the preferences; a
   footer counts what is hidden and links to the Preferences dialog —
@@ -19,8 +19,9 @@ source of truth, this is a viewer over a rebuildable index).
 - Double-click actions: the per-kind ACTION registry maps a kind to
   (label, callback(entry, panel)) pairs; double-click runs the first
   action, the context menu offers the rest. The default viewers live in
-  design_data_viewer.py: figures open their saved image, everything else
-  opens the read-only viewer (rendered LaTeX with pprint fallback, copy
+  design_data_viewer.py: figures open as a matplotlib window with cursors
+  (the saved image is in the context menu), everything else opens the
+  read-only viewer (rendered LaTeX with pprint fallback, copy
   LaTeX/pprint/srepr).
 - Empty before the first run (spec decision 4).
 """
@@ -52,6 +53,11 @@ def _act_open_figure(entry, panel):
     open_figure(entry, panel)
 
 
+def _act_open_image(entry, panel):
+    from .design_data_viewer import open_image
+    open_image(entry, panel)
+
+
 def _act_view(entry, panel):
     from .design_data_viewer import show_viewer
     show_viewer(entry, panel)
@@ -66,7 +72,8 @@ def _act_open_spectype(entry, panel):
 
 
 ACTIONS.update({
-    "figure":     [("Open image", _act_open_figure),
+    "figure":     [("Open figure", _act_open_figure),
+                   ("Open image", _act_open_image),
                    ("View info", _act_view)],
     "result":     [("View", _act_view)],
     "expression": [("View", _act_view)],
@@ -87,25 +94,24 @@ ACTIONS.update({
     "spectype":   [("View specification table", _act_open_spectype)],
 })
 
-_SPEC_HEADER = "symbol"           # first column of a SLiCAP spec CSV
 
 
 def find_spec_csvs(csv_dir: Path) -> list:
     """Spec CSV files in *csv_dir*, header-sniffed (first column 'symbol')
     so ordinary data CSVs (NGspice etc.) are not listed. Sorted by name."""
-    out = []
+    from SLiCAP.SLiCAPtraces import is_spec_file
     if not csv_dir.is_dir():
-        return out
-    for p in sorted(csv_dir.glob("*.csv")):
-        try:
-            with open(p) as f:
-                header = f.readline()
-        except OSError:
-            continue
-        cols = [c.strip().lower() for c in header.split(",")]
-        if cols[:1] == [_SPEC_HEADER]:
-            out.append(p)
-    return out
+        return []
+    return [p for p in sorted(csv_dir.glob("*.csv")) if is_spec_file(p)]
+
+
+def find_data_csvs(csv_dir: Path) -> list:
+    """Data files in *csv_dir* (CSVDATA.md): the files with the data
+    signature on line 1. Sorted by name."""
+    from SLiCAP.SLiCAPtraces import is_data_file
+    if not csv_dir.is_dir():
+        return []
+    return [p for p in sorted(csv_dir.glob("*.csv")) if is_data_file(p)]
 
 
 def spec_types_of(path) -> list:
@@ -228,10 +234,16 @@ class DesignDataPanel(QDockWidget):
         self.manifest_updated.emit()
         self.refresh()
 
-    def mark_run(self, source_name: str) -> None:
-        """Record that *source_name* (e.g. "GUItest.py") was run in this
-        session — its manifest section becomes visible."""
-        self._session_sources.add(source_name)
+    def mark_run(self, started: float) -> None:
+        """Make the manifest sections written since *started* (the start
+        time of a run, epoch seconds) visible: they are the files of that
+        run."""
+        if self._project_root is None:
+            return
+        manifest = read_manifest(project.folder("results", self._project_root))
+        for source, section in manifest["sections"].items():
+            if section.get("timestamp", 0) >= started:
+                self._session_sources.add(source)
         self.refresh()
 
     def refresh(self) -> None:

@@ -197,6 +197,11 @@ def csv2specs(csvFile):
     :return: Lit with specification items
     :rtype: list
     """
+    from SLiCAP.SLiCAPtraces import is_spec_file
+    if not is_spec_file(ini.csv_path + csvFile):
+        raise ValueError("csv2specs: {0} is not a specification file: its "
+                         "first cell is not 'symbol'. A data file is read "
+                         "with csv2dataset().".format(ini.csv_path + csvFile))
     f = open(ini.csv_path + csvFile)
     lines = f.readlines()
     f.close()

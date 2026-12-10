@@ -15,3 +15,5 @@ system-level design and analysis. It is being written.
 
    files
    filters
+   clocks
+   pll

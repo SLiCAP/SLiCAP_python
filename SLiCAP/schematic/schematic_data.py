@@ -16,6 +16,24 @@ _SYMBOL_NAME_MIGRATION: dict[str, str] = {
     "i-ctrld-i-source": "CCCS",
     "v-ctrld-v-source": "VCVS",
     "v-ctrld-i-source": "VCCS",
+    # the driven reference clock of the system dialect: ONE clock symbol
+    # since 2026-12-01, with the frequency input f optional (Specs 15.1.1).
+    # The rename is here and not in the system dialect's after_load, so
+    # that every path gets it: the editor, the netlist generator in its
+    # child process and the export
+    "CLKF":             "CLK",
+}
+
+# Parameters a symbol no longer declares, dropped when an older file is
+# loaded, by the migrated symbol name. Without this the value stays in
+# the component and keeps its label on the canvas, while nothing reads
+# it any more.
+_SYMBOL_PARAMS_REMOVED: dict[str, tuple[str, ...]] = {
+    # The reference clock of the system dialect: its frequency is the
+    # signal on its input f and nothing else (Specs 15.1, Anton,
+    # 2026-12-01). The editor says so once per file
+    # (system_dialect._report_old_clock).
+    "CLK": ("f_ref",),
 }
 
 
@@ -74,6 +92,7 @@ class WireData:
     points: list[tuple[float, float]]
     net_name: str | None = None
     display_name: bool = False
+    plot_label: str = ""              # the net's label for plotting (18.12.1)
     label_offset: tuple[float, float] = (0.0, -3.0)
     net_locked: bool = False
     user_net_name: str | None = None
@@ -395,6 +414,7 @@ class SchematicData:
                     "points": list(w.points),
                     "net_name": w.net_name,
                     "display_name": w.display_name,
+                    "plot_label": w.plot_label,
                     "label_offset": list(w.label_offset),
                     "net_locked": w.net_locked,
                     "user_net_name": w.user_net_name,
@@ -589,8 +609,14 @@ class SchematicData:
                     if canon_key not in prop_offsets:
                         prop_offsets[canon_key] = prop_offsets[old_key]
                     del prop_offsets[old_key]
+            symbol_name = _SYMBOL_NAME_MIGRATION.get(c["symbol_name"],
+                                                     c["symbol_name"])
+            for gone in _SYMBOL_PARAMS_REMOVED.get(symbol_name, ()):
+                params.pop(gone, None)
+                prop_display.pop(gone, None)
+                prop_offsets.pop(gone, None)
             components.append(ComponentData(
-                symbol_name=_SYMBOL_NAME_MIGRATION.get(c["symbol_name"], c["symbol_name"]),
+                symbol_name=symbol_name,
                 instance_id=c["instance_id"],
                 x=c["x"], y=c["y"],
                 rotation=c.get("rotation", 0.0),
@@ -607,6 +633,7 @@ class SchematicData:
                 points=[tuple(p) for p in w["points"]],
                 net_name=w.get("net_name"),
                 display_name=w.get("display_name", False),
+                plot_label=w.get("plot_label", ""),
                 label_offset=tuple(w.get("label_offset", [0.0, -3.0])),
                 net_locked=w.get("net_locked", False),
                 user_net_name=w.get("user_net_name"),

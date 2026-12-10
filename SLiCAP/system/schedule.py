@@ -27,6 +27,12 @@ Algebraic loop
     computes all outputs in one call, so a function cannot be placed
     both before and after another one.
 
+Timing error
+    A function that reads the timing error of its own clock
+    (``uses_clock_error``, Specs 18.13) needs the value of this tick,
+    so the function that drives that error is ordered before it. A
+    cycle through it is an algebraic loop like any other.
+
 Pacing functions
     A function of a pacing domain (an update clock, Specs 10.3.6) is
     not in the schedule: the engine runs it in Python between two
@@ -47,6 +53,24 @@ class AlgebraicLoop(ValueError):
     """A loop of direct dependencies without a state output."""
 
 
+class InputPart:
+    """The input part of rate converter *fn* (Specs 19.1, 19.5). At each
+    tick of the input clock ``fn.ci`` it takes the inputs into the state
+    of *fn*, by ``fn.input_kernel``. In the outputs of a tick it comes
+    just before *fn*, the output part, which runs at the ticks of the
+    output clock ``fn.co``, the domain of *fn*. It has no outputs and no
+    update."""
+    kind = "input"
+    outputs = ()
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    @property
+    def name(self):
+        return "%s (input part)" % self.fn.name
+
+
 class Schedule:
     """Firing functions per tick of one hyperperiod, in dependency order.
 
@@ -59,8 +83,14 @@ class Schedule:
         self.hyperperiod = self.clocks.hyperperiod
         self.clocks.check_pacing()
         order = self._global_order()
+        #: every function in dependency order, pacing ones included: what
+        #: the net resolution walks (Specs 18.12.3)
+        self.global_order = order
         self.pacing = [fn for fn in order if self.is_pacing(fn)]
         self.order = [fn for fn in order if not self.is_pacing(fn)]
+        #: the input parts of the rate converters (Specs 19.5)
+        self.input_parts = {fn: InputPart(fn) for fn in self.order
+                            if getattr(fn, "input_kernel", None) is not None}
         self.ticks = [self._tick(t) for t in range(self.hyperperiod)]
 
     def is_pacing(self, fn):
@@ -73,14 +103,41 @@ class Schedule:
 
     # ---- dependency order -------------------------------------------------
 
+    @staticmethod
+    def feeds_direct(fn, inp):
+        """True when input *inp* of *fn* reaches an output of the SAME
+        tick, so that the function driving it must run first.
+
+        A function says which inputs a direct output depends on in
+        ``direct_from``; without an entry a direct output depends on
+        every input, which is what a one-input block needs. An update
+        reads its inputs after every output of the tick has fired, so an
+        input that reaches no direct output constrains nothing.
+        """
+        if fn.kind != "clocked":
+            return True                       # algebraic: all of them
+        if not fn.direct:
+            return False
+        table = fn.direct_from or {}
+        return any(inp in table.get(out, fn.inputs) for out in fn.direct)
+
     def _constraints(self):
         """``{function: set of functions that must run before it}``."""
         before = {fn: set() for fn in self.system.functions}
         for w in self.system.wires:
             # a pacing function reads its inputs in output(): between two
             # blocks there is no later update() pass to read them in
-            if w.dst.direct or self.is_pacing(w.dst):
+            if self.is_pacing(w.dst) or self.feeds_direct(w.dst, w.inp):
                 before[w.dst].add(w.src)
+        # a function that reads with the timing error of its clock needs
+        # the value of THIS tick, so the source of that error runs before
+        # it (Specs 18.13). System.read_error names those functions, and
+        # it excludes the ones that FEED the error source, so that a
+        # shaped noise source in the same domain is not a loop.
+        for fn in self.system.functions:
+            domain = self.system.read_error(fn)
+            if domain is not None:
+                before[fn].add(self.system.error_source(domain)[0])
         return before
 
     def _global_order(self):
@@ -124,7 +181,9 @@ class Schedule:
     def _tick(self, t):
         """``(outputs, updates)`` for master tick *t*.
 
-        *outputs*: functions whose ``output()`` runs, in order.
+        *outputs*: functions whose ``output()`` runs, in order, and the
+        input part of a rate converter at the ticks of its input clock,
+        just before the converter (InputPart).
         *updates*: clocked functions whose ``update()`` runs.
         """
         firing = set()
@@ -137,7 +196,16 @@ class Schedule:
             if fn.kind == "algebraic" and fn not in firing:
                 if any(src in firing for src in self.system.sources_of(fn)):
                     firing.add(fn)
-        outputs = [fn for fn in self.order if fn in firing]
+        # the input part of a rate converter takes its input at the ticks
+        # of its input clock, before its output part at the same tick
+        # (Specs 19.1)
+        outputs = []
+        for fn in self.order:
+            part = self.input_parts.get(fn)
+            if part is not None and self.clocks.fires(fn.ci, t):
+                outputs.append(part)
+            if fn in firing:
+                outputs.append(fn)
         updates = [fn for fn in outputs if fn.kind == "clocked"]
         return outputs, updates
 

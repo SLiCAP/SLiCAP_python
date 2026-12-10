@@ -413,9 +413,8 @@ def _publishDesignData():
     if not source or g.get("__name__") == "__main__" and not os.path.isfile(str(source)):
         return
     try:
-        from SLiCAP.schematic.design_data import write_manifest
-        write_manifest(g, os.path.basename(str(source)),
-                       source_dir=os.path.dirname(os.path.abspath(str(source))))
+        from SLiCAP.schematic.design_data import section_name, write_manifest
+        write_manifest(g, section_name(str(source)))
     except Exception as exc:                  # never let the export fail on this
         print("updateImages: Design data not written ({0})".format(exc))
 

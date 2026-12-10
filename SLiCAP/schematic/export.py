@@ -595,7 +595,8 @@ def _component(parent, defs, item, lbl_color, lbl_fs, style=None):
         from .component_item import _pin_name_font, subckt_pin_name_anchors
         font = _pin_name_font(style)
         for name, ax, ay in subckt_pin_name_anchors(
-                sym_def.nodes, sym_def.pins, sym_def.pin_box, style):
+                sym_def.nodes, sym_def.pins, sym_def.pin_box, style,
+                sym_def.pinnames_shown):
             sp = item.mapToScene(QPointF(ax, ay))
             te = ET.SubElement(parent, f"{{{_SVG_NS}}}text")
             te.set("x", f"{sp.x():.2f}")

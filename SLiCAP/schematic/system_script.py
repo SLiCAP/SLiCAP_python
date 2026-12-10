@@ -37,10 +37,19 @@ from .connectivity import net_name_conflicts, resolve_nets, _rpt
 from .instr_file import quoted
 from .netlist import NetlistError
 
-CLOCK = "CLK"                                # the reference clock, f_ref
-DRIVEN_CLOCK = "CLKF"                        # ... whose frequency is a signal (Specs 15.1)
-CLOCKS = (CLOCK, DRIVEN_CLOCK)
+CLOCK = "CLK"                                # the reference clock (Specs 15.1)
+CLOCKS = (CLOCK,)
+OLD_DRIVEN_CLOCK = "CLKF"                    # ONE symbol since 2026-12-01: the
+                                             # driven clock is a CLK with f wired
+                                             # (Specs 15.1, migrated on loading)
 CLOCK_NODE = "CLKNODE"
+CONSTANT = "Constant"                        # the model of the CONST symbol: the
+                                             # one driver of f the sheet can read
+                                             # before a run (nominal_frequency)
+UNWIRED = "?"                                # local net of a pin on no wire
+ERROR_PIN = "te"                             # the timing error of a clock
+                                             # symbol's domain (Specs 18.13.3;
+                                             # named "e" until 2026-12-01)
 NOT_A_FUNCTION = ("port", "PROBE", "0")      # on the diagram, not in the system
 BLOCK_PREFIX = "X"                           # a hierarchical block
 
@@ -78,7 +87,8 @@ class Flat:
         self.classes = {}        # class name -> class
         self.designs = {}        # block name -> (design name, parameter pins)
         self.labels = {}         # net -> the label the user gave the wire
-        self.clock_exprs = {}    # clock node -> {f_ref | m | d | phase: expression text}
+        self.plot_labels = {}    # net -> the net's label for plotting (18.12.1)
+        self.clock_exprs = {}    # clock node -> {m | d | phase: expression text}
         self.libraries = []      # the library files of the child diagrams, in order
         # instance path -> (parent instance path, the values given on the
         # block, the child diagram's own table), parents first: the scopes
@@ -90,6 +100,26 @@ class Flat:
         """The engine name of the update half of filter block
         *block_name* (Specs 10.3.6: one block, two functions)."""
         return block_name + ".update"
+
+    def clock_key(self, block_name, pin):
+        """The key under which ``wiring`` records the domain on clock pin
+        *pin*, ``ci`` or ``co``, of rate converter *block_name* (Specs
+        19.1). It is not an engine name."""
+        return block_name + "." + pin
+
+    def net_labels(self):
+        """``{(block, output): label}`` for every driving output whose wire
+        carries a label for plotting (Specs 18.12.1). The label is not
+        needed to run: the result puts it on the trace."""
+        out = {}
+        for b in self.functions:
+            for p in b.symbol.nodes:
+                if (b.symbol.pin_dirs.get(p) == "out"
+                        and b.symbol.pin_types.get(p) != symbols.CLOCK_TYPE):
+                    label = self.plot_labels.get(b.nets[p])
+                    if label:
+                        out[(b.name, p)] = label
+        return out
 
     def signals(self):
         """The storable signals: ``{name: "block.output"}`` for every
@@ -165,7 +195,7 @@ def flatten(components, wires, root, flat=None, prefix="", port_nets=None,
     net_map = _net_map(components, wires)
 
     def local_net(point):
-        return net_map.get(_rpt(point), "?")
+        return net_map.get(_rpt(point), UNWIRED)
 
     def net_of(comp, idx):
         local = local_net(comp.pin_scene_pos()[idx])
@@ -174,11 +204,15 @@ def flatten(components, wires, root, flat=None, prefix="", port_nets=None,
         return prefix + local
 
     for w in wires:
-        if w.net_name and w.points:
+        label = getattr(w, "plot_label", "")
+        if w.points and (w.net_name or label):
             local = local_net(w.points[0])
             net = (port_nets[local] if port_nets is not None and local in port_nets
                    else prefix + local)
-            flat.labels.setdefault(net, prefix + w.net_name)
+            if w.net_name:
+                flat.labels.setdefault(net, prefix + w.net_name)
+            if label:
+                flat.plot_labels.setdefault(net, label)
 
     scope = prefix[:-1] if prefix else ""        # the instance this diagram is
     for comp in sorted(components, key=lambda c: _natural(c.instance_id)):
@@ -319,13 +353,17 @@ def clock_tree(flat, provisional=False, symbolic=False):
     does not reach is absent from *node_of_net* and listed in
     *problems*.
 
-    A value of f_ref, m, d or phase may be an expression in the sheet's
+    A value of m, d or phase may be an expression in the sheet's
     parameters (Specs 10.4). With *symbolic* True, the generator's view,
     such a value takes a placeholder (1, or 0 for the phase) so the
     structure of the tree is known, and the text goes to
     ``flat.clock_exprs`` for the run script, which resolves it at build
     time. Without it, the editor's view, the tree has no values and the
     labels show "—" until a run (10.4.9).
+
+    The frequency of the root is ``nominal_frequency``: the value the
+    diagram itself gives, or 1 Hz as a placeholder when only a run
+    knows it. The ratios of the tree do not depend on it.
 
     With *provisional* True and no function clocked yet, every end node,
     a node (or the reference) whose net feeds no further node, counts as
@@ -355,21 +393,17 @@ def clock_tree(flat, provisional=False, symbolic=False):
         return None, {}, problems, False
     ref = flat.clocks[0]
     flat.clock_exprs = {}
-    if ref.comp.symbol_name == DRIVEN_CLOCK:
-        # the frequency is the signal on its input f: the engine takes it at the
-        # start of the run; a placeholder gives the tree its structure
-        flat.clock_exprs[ClockTree.ROOT] = {"f_ref": None}
-        f_ref = 1.0
-    else:
-        f_ref = _number(ref.params.get("f_ref"))
-        if f_ref is None and symbolic and _is_expression(ref.params.get("f_ref")):
-            flat.clock_exprs[ClockTree.ROOT] = {"f_ref": str(ref.params["f_ref"]).strip()}
-            f_ref = 1.0
-    if f_ref is None or f_ref <= 0:
-        problems.append("%s: f_ref = %r is not a frequency"
-                        % (ref.name, ref.params.get("f_ref")))
-        return None, {}, problems, False
-    tree = ClockTree(f_ref)
+    # The frequency of the reference clock is the signal on its input f
+    # (Specs 15.1), so f must be driven. It is the one input of a clock
+    # symbol that is reported here and not by ``wiring``: an open pin
+    # shares the net UNWIRED with every other open pin of the sheet, so
+    # the generic rule would read a stray output as its driver.
+    if clock_driver(flat) is None:
+        problems.append("%s.f: not driven. The frequency of the reference "
+                        "clock is the signal on f: wire a constant (K) with "
+                        "the frequency in Hz, or the block that computes it"
+                        % ref.name)
+    tree = ClockTree(nominal_frequency(flat) or 1.0)
     node_of_net = {ref.nets["clk"]: ClockTree.ROOT}
     phase_of = {ClockTree.ROOT: 0}
     pending, progress = list(flat.nodes), True
@@ -419,12 +453,92 @@ def clock_tree(flat, provisional=False, symbolic=False):
 
 # ---- the wires ---------------------------------------------------------------
 
+def signal_nets(flat):
+    """The nets that carry a signal pin of a function block: the nets an
+    optional pin of a clock symbol can be wired to. A clock symbol's
+    frequency or timing-error pin whose net is not one of these is OPEN
+    (Specs 15.1, 18.13): nothing drives it. An open timing error means
+    the domain reads no error; an open frequency leaves the reference
+    clock without one, which ``clock_tree`` reports.
+
+    ONE definition of "open" for the tree (``clock_tree``) and for the
+    pin list (``wiring``): the tree is built before the pins are
+    collected, so the test cannot be the pin list itself.
+
+    A pin that lies on no wire has the net name UNWIRED, which every
+    such pin of the sheet shares (``_net_map``), so those nets are left
+    out here. "The net carries another pin" was the test of the timing
+    error pin until 2026-12-01 and was REPLACED: on a sheet with one
+    unconnected function pin, that net is the shared UNWIRED one, and an
+    open clock pin counted as wired."""
+    nets = set()
+    for b in flat.functions:
+        for pin, net in b.nets.items():
+            if (b.symbol.pin_types.get(pin) != symbols.CLOCK_TYPE
+                    and not net.endswith(UNWIRED)):
+                nets.add(net)
+    return nets
+
+
+def clock_driver(flat):
+    """The block and the output pin that drive the frequency input ``f``
+    of the reference clock, ``(block, pin)``, or None when nothing
+    drives it (Specs 15.1). None without exactly one reference clock.
+
+    THE PARAMETER ``f_ref`` ON THE CLOCK SYMBOL was the other way to
+    give the frequency until 2026-12-01 and was REMOVED (Anton): the
+    frequency of the reference clock is the signal on ``f`` and nothing
+    else, so there is one authority for it and one path through the
+    engine. The symbol's parameter is dropped when an older diagram is
+    loaded (``schematic_data._SYMBOL_PARAMS_REMOVED``)."""
+    if len(flat.clocks) != 1:
+        return None
+    net = flat.clocks[0].nets.get("f")
+    if net is None or net not in signal_nets(flat):
+        return None
+    for b in flat.functions:
+        for pin, pin_net in b.nets.items():
+            if (pin_net == net and b.symbol.pin_dirs.get(pin) == "out"
+                    and b.symbol.pin_types.get(pin) != symbols.CLOCK_TYPE):
+                return b, pin
+    return None
+
+
+def nominal_frequency(flat):
+    """The frequency of the reference clock in Hz as the DIAGRAM gives
+    it, or None when only a run knows it (Specs 15.1).
+
+    The frequency is the signal on the clock's input ``f``. The sheet
+    reads that signal before a run in one case: a Constant block drives
+    it and its value is a plain positive number. The clock labels of
+    the sheet then follow from the diagram (Specs 3.2, 3.3).
+
+    Every other driver gives None, a Constant whose value is an
+    expression in the sheet's parameters included: the engine resolves
+    the signal at the start of the run, and the labels come from the
+    most recent run (Specs 10.4.9).
+
+    ONE definition for the editor (``system_dialect._needs_run``) and
+    for the tree (``clock_tree``): the labels the sheet shows and the
+    frequency the tree carries are the same number."""
+    driver = clock_driver(flat)
+    if driver is None:
+        return None
+    block, _pin = driver
+    if block.model != CONSTANT:
+        return None
+    value = _number(block.params.get("value"))
+    return value if value is not None and value > 0 else None
+
+
 def wiring(flat, implicit_casts=True):
     """``(connections, domain_of_block, errors)``: one ``(src, out, dst,
     inp)`` per driven input, the clock domain of every clocked block,
     and the wire rules (system_symbols.check_net) applied to every net,
     an input without a driver, a clock pin without a clock node (an
-    unconnected clock pin is one: its net has no node). The clock tree
+    unconnected clock pin is one: its net has no node). An input the
+    block's class declares optional (``Function.optional_inputs``,
+    Specs 2.2.1) is not reported when nothing drives it. The clock tree
     is the generator's symbolic view (``clock_tree``)."""
     tree, node_of_net, errors, _ = clock_tree(flat, symbolic=True)
     pins = {}
@@ -433,6 +547,39 @@ def wiring(flat, implicit_casts=True):
             pins.setdefault(net, []).append(
                 ("%s.%s" % (b.name, pin), b.symbol.pin_types.get(pin),
                  b.symbol.pin_dirs.get(pin), b, pin))
+
+    def is_optional(b, pin):
+        """True where the class of block *b* declares input *pin*
+        optional (``Function.optional_inputs``, Specs 2.2.1): its
+        model says what an absent signal means, so nothing has to drive
+        it. A block without a class, a clock symbol, declares none."""
+        return pin in getattr(flat.classes.get(b.model), "optional_inputs", ())
+
+    wired = signal_nets(flat)
+
+    def error_pin(ck, domain):
+        """The timing-error pin of a clock symbol (Specs 18.13), if it is
+        wired. It is OPTIONAL, like the frequency pin of the reference
+        clock: an open te means the domain reads no error, so the pin is
+        registered only when a signal pin shares its net, and an open one
+        is never reported as undriven. This is the clock symbol's
+        counterpart of ``is_optional``; a clock symbol has no function
+        class to declare it in. The domain must be one, and it must not
+        be the update clock, which paces the run loop and whose edges
+        carry no signal (Specs 10.3.6)."""
+        net = ck.nets.get(ERROR_PIN)
+        if net is None or net not in wired:
+            return
+        label = "%s.%s" % (ck.name, ERROR_PIN)
+        if domain not in tree.domains:
+            errors.append("%s: no block is clocked by %s, so it has no "
+                          "timing error" % (label, ck.name))
+        elif tree.is_pacing(domain):
+            errors.append("%s: %s is the update clock, which paces the run "
+                          "loop and has no timing error" % (label, ck.name))
+        else:
+            pins[net].append((label, "float64", "in", ck, ERROR_PIN))
+
     for cn in flat.nodes:
         pins.setdefault(cn.nets["in"], []).append(
             (cn.name + ".in", symbols.CLOCK_TYPE, "in", cn, "in"))
@@ -441,11 +588,19 @@ def wiring(flat, implicit_casts=True):
     for ck in flat.clocks:
         pins.setdefault(ck.nets["clk"], []).append(
             (ck.name + ".clk", symbols.CLOCK_TYPE, "out", ck, "clk"))
-        if "f" in ck.nets:
-            # the driven clock (Specs 15.1): its frequency input f, a signal
-            # pin that must be driven like any input
-            pins.setdefault(ck.nets["f"], []).append(
+        # the frequency input f (Specs 15.1). It is REQUIRED, but an open
+        # one is reported by clock_tree and not here: its net is the
+        # shared UNWIRED one, where a stray output would read as its
+        # driver. So the pin is registered only when a signal pin
+        # shares its net, as the error pin is
+        if ck.nets.get("f") in wired:
+            pins[ck.nets["f"]].append(
                 (ck.name + ".f", "float64", "in", ck, "f"))
+    if tree is not None:            # no tree: the diagram has no clock
+        for cn in flat.nodes:
+            error_pin(cn, cn.name)
+        for ck in flat.clocks:
+            error_pin(ck, tree.ROOT)
     connections, domains = [], {}
     for net in sorted(pins):
         entries = pins[net]
@@ -463,14 +618,19 @@ def wiring(flat, implicit_casts=True):
                         # no clock on cu: the coefficients are computed once
                     elif node is None:
                         errors.append("%s: no clock on this pin" % label)
+                    elif pin in symbols.RATE_CLOCKS:
+                        # the input or the output clock of a rate
+                        # converter (Specs 19.1)
+                        domains[flat.clock_key(b.name, pin)] = node
                     else:
                         domains[b.name] = node
             continue
         outs = [e for e in entries if e[2] == "out"]
         ins = [e for e in entries if e[2] == "in"]
         if not outs:
-            for label, _t, _d, _b, _p in ins:
-                errors.append("%s: not driven" % label)
+            for label, _t, _d, b, pin in ins:
+                if not is_optional(b, pin):
+                    errors.append("%s: not driven" % label)
             continue
         src = outs[0]
         for dst in ins:
@@ -604,6 +764,11 @@ def build_run_script(components, wires, input_path, root=None,
     libraries += [f for f in flat.libraries if f not in libraries]
     params = sheet_params(prms)
     connections, domains, tree, errors = wiring(flat, implicit_casts)
+    # the names of the parameter table (NAMES.md N.3.d): the run script is
+    # not written with a name the parser cannot read
+    from SLiCAP.SLiCAPlex import check_name
+    errors = ["parameter table: " + r for r in
+              (check_name(n, "system") for n in params) if r] + errors
     if tree is None:                     # no usable reference clock: the problems
         raise NetlistError(flat.errors + errors)
     node_of_net = clock_tree(flat, symbolic=True)[1]
@@ -615,11 +780,20 @@ def build_run_script(components, wires, input_path, root=None,
         if cls is None:
             continue
         dom = ", domain=%s" % quoted(domains[b.name]) if b.name in domains else ""
+        for pin in symbols.RATE_CLOCKS:      # a rate converter (Specs 19.5)
+            if flat.clock_key(b.name, pin) in domains:
+                dom += ", %s=%s" % (pin, quoted(domains[flat.clock_key(b.name, pin)]))
         if b.name in flat.designs:
             design, controls = flat.designs[b.name]
-            lines_add.append("    blk = system.add(%s(check_design(designs, %s, %r)), %s%s)"
+            try:                                 # the block parameters, x0 (Specs 20.4)
+                args = _arguments(b, cls, _scope_names(flat, b.scope, params),
+                                  _scope_var(b.scope))
+            except ValueError as exc:
+                errors.append(str(exc))
+                continue
+            lines_add.append("    blk = system.add(%s(check_design(designs, %s, %r)%s), %s%s)"
                              % (cls.__name__, quoted(design), controls,
-                                quoted(b.name), dom))
+                                ", " + args if args else "", quoted(b.name), dom))
             if controls:
                 upd = flat.updater_name(b.name)
                 if upd in domains:
@@ -696,14 +870,11 @@ def build_run_script(components, wires, input_path, root=None,
         return ('%s.int(%r, %r)' % (var, text, what) if integer
                 else '%s(%r, %r)' % (var, text, what))
 
-    if exprs.get(tree.ROOT, {}).get("f_ref", "") is None:
-        # the driven clock: the frequency is its signal (drive_clock below)
-        L.append("    clocks = ClockTree(None)                # %s: the signal on f"
-                 % ref.name)
-    else:
-        L.append("    clocks = ClockTree(%s)                  # %s"
-                 % (clock_value(tree.ROOT, "f_ref", tree.f_ref, ref.name + ".f_ref",
-                                integer=False), ref.name))
+    # the frequency of the reference clock is the signal on its input f
+    # (Specs 15.1): the engine reads it at the start of the run, so the
+    # tree is always made without a number (drive_clock below)
+    L.append("    clocks = ClockTree(None)                # %s: the signal on f"
+             % ref.name)
     for cn in flat.nodes:
         parent = node_of_net[cn.nets["in"]]
         m = clock_value(cn.name, "m", int(_number(cn.params.get("m", "1")) or 1), cn.name + ".m")
@@ -716,11 +887,21 @@ def build_run_script(components, wires, input_path, root=None,
                     clock_value(node, "phase", tree.phase(node), node + ".phase"),
                     ", pacing=True" if tree.is_pacing(node) else ""))
     L.append("    system = System(clocks, implicit_casts)")
+    L.append("    system.scope = P                        # the parameters of the run")
     if designs:
         L.append("    designs = load_designs(LIBRARIES)")
     L += lines_add
     clock_names = {ck.name for ck in flat.clocks}
+    node_names = {cn.name for cn in flat.nodes}
     for src, out, dst, inp in connections:
+        if inp == ERROR_PIN and (dst in clock_names or dst in node_names):
+            # the signal that gives the timing error of this clock's domain
+            # (Specs 18.13): the nominal grid is unchanged, only a block
+            # that reads with the error sees it
+            L.append("    system.drive_error(%s, %s, %s)"
+                     % (quoted(tree.ROOT if dst in clock_names else dst),
+                        quoted(src), quoted(out)))
+            continue
         if dst in clock_names:
             # the signal that gives the frequency of the driven reference
             # clock (Specs 15.1), after the functions: it sets the nominal
@@ -728,6 +909,11 @@ def build_run_script(components, wires, input_path, root=None,
             continue
         L.append("    system.connect(%s, %s, %s, %s)"
                  % (quoted(src), quoted(out), quoted(dst), quoted(inp)))
+    for (block, out), label in flat.net_labels().items():
+        # the label of the net, for plotting (Specs 18.12.1): the result
+        # puts it on the trace instead of the signal's name
+        L.append("    system.net(%s, %s).label = %s"
+                 % (quoted(block), quoted(out), quoted(label)))
     L += ["    return system",
           "", "",
           'if __name__ == "__main__":',

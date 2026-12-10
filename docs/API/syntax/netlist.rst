@@ -115,6 +115,35 @@ write brackets after it - a function of your own. Sympy's function of the same
 name is not used there. Within one expression a name is either a variable or a
 function; using both forms in a single expression is an error.
 
+The names of the Python built-in functions, such as ``dir``, ``id``, ``sum``
+and ``len``, are handed back in the same way. ``id`` can therefore be a drain
+current. Five of them keep their meaning as functions: ``abs``, ``max``,
+``min``, ``pow`` and ``round``.
+
+The rule for a parameter name
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A parameter name is a letter followed by letters, digits and underscores.
+SLiCAP refuses three kinds of names:
+
+#. A Python keyword, such as ``in``, ``is``, ``if`` or ``lambda``. The
+   expression parser cannot read it.
+#. ``E``, ``I`` and ``pi``. They are the constants in the table above.
+#. In an NGspice schematic or instruction, a name that NGspice reserves:
+   its built-in functions (``sqrt``, ``exp``, ``log``, ``abs``, ``int``,
+   ``min``, ``max``, ``pow``, ...), its verbose operators (``not``, ``and``,
+   ``or``, ``div``, ``mod``) and its reserved words (``defined``, ``sqr``,
+   ``log10``, ``time``, ``temper``, ``hertz``). NGspice does not
+   distinguish upper and lower case, so ``Time`` is refused as well. The
+   list is that of the NGspice manual, version 46, sections 2.11.5 and
+   2.11.6.
+
+The rule is checked where a name is defined: the ``.param``, ``.subckt``
+and ``X`` lines of a netlist, the parameter table of a schematic, the
+``params=`` and ``step=`` of an NGspice instruction, and the parameters of
+a system run. A refused name is reported with the reason, and the netlist
+counts it as an error.
+
 Using sympy in your own scripts
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

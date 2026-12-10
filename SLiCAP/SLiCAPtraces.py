@@ -249,7 +249,15 @@ class dataset(object):
                  step_params=None, params=None, units=None, gain_type=None,
                  sampled=False):
         self.x_name      = x_name
-        self.x_data      = None if x_data is None else np.asarray(x_data)
+        # a LIST of arrays, one per run, for runs on different grids (a
+        # stepped system run whose runs differ in length): a ragged
+        # dataset. Every signal is then a list as well
+        if x_data is None:
+            self.x_data = None
+        elif isinstance(x_data, list):
+            self.x_data = [np.asarray(x) for x in x_data]
+        else:
+            self.x_data = np.asarray(x_data)
         self.signals     = dict(signals) if signals else {}
         self.step_params = dict(step_params) if step_params else {}
         self.params      = dict(params) if params else {}
@@ -258,10 +266,25 @@ class dataset(object):
         self.sampled     = bool(sampled)
 
     @property
+    def ragged(self):
+        """True when every run has its own grid: ``x_data`` and every
+        signal are lists of arrays, one per run, of any length."""
+        return isinstance(self.x_data, list)
+
+    def x_of(self, run):
+        """The abscissa of *run* (0-based): its own grid in a ragged
+        dataset, the common one otherwise."""
+        if self.x_data is None:
+            return None
+        return _run_slice(self.x_data, run, self.n_runs)
+
+    @property
     def n_runs(self):
         """Number of runs: 1 when the analysis was not stepped."""
         for values in self.step_params.values():
             return len(np.atleast_1d(values))
+        if self.ragged:
+            return len(self.x_data)
         for arr in self.signals.values():
             a = np.asarray(arr)
             if a.ndim == 2:
@@ -455,7 +478,10 @@ def _bind(namespace, name, value):
 
 def _run_slice(values, run, n_runs):
     """The data of ONE run: a row of a stepped sweep, one value of a stepped
-    OP, or the whole array when the analysis has a single run."""
+    OP, the array of the run in a ragged dataset (a list, one array per
+    run), or the whole array when the analysis has a single run."""
+    if isinstance(values, list):
+        return np.asarray(values[run if run < len(values) else -1])
     array = np.asarray(values)
     if array.ndim == 2:
         return array[run] if run < array.shape[0] else array[-1]
@@ -478,6 +504,11 @@ def _expression_namespace(data, run=0):
     ``@q1[gm]`` - cannot appear in an expression; assign them a Python name
     with ``variables={"V_out": "v(out)"}`` and use that name.
     """
+    # the abscissa of THIS run: its own grid in a ragged dataset. The goal
+    # functions and delay() are curried with it, so a run is reduced on its
+    # own points (the whole x_data was curried before 2026-12-05, which a
+    # ragged dataset cannot have)
+    x_run = data.x_data if run is None else data.x_of(run)
     namespace = {}
     for key in dir(np):
         if not key.startswith('_'):
@@ -498,14 +529,14 @@ def _expression_namespace(data, run=0):
         namespace['phase'] = phase
         # the abscissa of THIS run is curried, as for a goal function, so an
         # expression does not have to name it
-        namespace['delay'] = lambda y: delay(np.asarray(y), data.x_data)
+        namespace['delay'] = lambda y: delay(np.asarray(y), x_run)
         # spelled-out aliases (Anton asked for dB_20 / dB_10): one line each,
         # no second implementation
         namespace['dB_20'] = lambda y: dB(np.asarray(y))
         namespace['dB_10'] = lambda y: dB(np.asarray(y), power=True)
     except Exception:
         pass
-    namespace.update(_goal_namespace(data.x_data))
+    namespace.update(_goal_namespace(x_run))
     # The run number, 1-based: the implicit abscissa of an array-stepped
     # result, which must also be writable as x="run" (phase 6b).
     namespace['run'] = (run + 1 if run is not None
@@ -531,8 +562,7 @@ def _expression_namespace(data, run=0):
     # run, and array stepping could not be plotted at all (Anton,
     # 2026-08-03: "the run number must be an x variable").
     if data.x_name and data.x_name.isidentifier() and data.x_data is not None:
-        namespace[data.x_name] = (data.x_data if run is None
-                                  else _run_slice(data.x_data, run, n_runs))
+        namespace[data.x_name] = x_run
     for name, values in data.signals.items():
         if _is_name(name):
             _bind(namespace, name, np.asarray(values) if run is None
@@ -578,6 +608,31 @@ def _report_expression_error(expression, data, err, name_error):
               "make_traces(RESULT, specs, variables={\"V_out\": \"v(out)\"}).")
 
 
+def _hidden_function(expression, namespace, data):
+    """True after reporting a call in *expression* of a name that the data
+    binds to a value: a parameter or a signal called ``exp`` hides the
+    function exp() (NAMES.md, decision 1, Anton, 2026-12-05). Letting the
+    data win and failing with "'float' object is not callable" was
+    REJECTED: the message must name the parameter."""
+    import ast
+    try:
+        tree = ast.parse(str(expression), mode="eval")
+    except SyntaxError:
+        return False                    # eval() reports the syntax
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+            continue
+        name = node.func.id
+        if name in namespace and not callable(namespace[name]):
+            what = ("a signal" if name in data.signals else
+                    "the abscissa" if name == data.x_name else "a parameter")
+            print("Error: '{0}' calls {1}(), but {1} is {2} of this result "
+                  "and hides the function {1}(). Rename the parameter or the "
+                  "signal.".format(expression, name, what))
+            return True
+    return False
+
+
 def _evaluate_runs(expression, data):
     """Evaluate *expression* once PER RUN; ``(kind, results)``, or
     ``(None, None)`` on failure.
@@ -600,6 +655,8 @@ def _evaluate_runs(expression, data):
     results = []
     for run in range(data.n_runs):
         namespace = _expression_namespace(data, run)
+        if _hidden_function(expression, namespace, data):
+            return None, None
         try:
             value = eval(expression, {"__builtins__": _SAFE_BUILTINS},
                          namespace)
@@ -624,7 +681,19 @@ def _evaluate_all(expression, data):
     so a goal function may reduce the run dimension itself instead of the
     caller having to select a run first.
     """
+    if data.ragged:
+        # the runs lie on different grids: an expression over all runs at
+        # once would combine data of different points (Anton, 2026-12-05:
+        # an error, not a warning, since the result would be wrong)
+        print("Error: cannot evaluate '{0}' over all runs at once: the runs "
+              "of this result lie on different grids, so the expression would "
+              "combine data of different points. Evaluate it per run: "
+              "make_traces(), or measure(..., run=n) or "
+              "measure(..., step=...).".format(expression))
+        return None
     namespace = _expression_namespace(data, run=None)
+    if _hidden_function(expression, namespace, data):
+        return None
     try:
         return eval(expression, {"__builtins__": _SAFE_BUILTINS}, namespace)
     except NameError as err:
@@ -1484,8 +1553,9 @@ def _expression_traces(expression, data, label, attrs,
             own_x  = np.asarray(values[0])
             y_data = _plotted(values[1])
         else:
-            own_x  = (x_data if x_data is not None
-                      else np.arange(len(np.atleast_1d(values))))
+            own_x  = data.x_of(run)
+            if own_x is None:
+                own_x = np.arange(len(np.atleast_1d(values)))
             y_data = _plotted(values)
         text = (_step_label(base, step_name, step_values, run)
                 if data.stepped else base)
@@ -1619,7 +1689,9 @@ def make_traces(data, specs=None, variables=None):
         # a signal name is taken as such; anything else is an expression
         # over the named signals, the circuit parameters and the goal
         # functions (differential mode, power, weighting, FFT, reduction)
-        if name not in data.signals:
+        # a ragged dataset (runs on different grids) takes the per-run path
+        # for a signal name as well: each run on its own abscissa
+        if name not in data.signals or data.ragged:
             _merge(traces, _expression_traces(name, data, label, attrs,
                                               step_name, step_values))
             continue
@@ -1695,6 +1767,35 @@ def _sweep_par_defs(results, params):
 #: the dataType of a filter (createIIR, createFIR); makeFilter() gives it
 #: H_s, H_z and Ts
 _FILTER_TYPES = ("iir", "fir")
+
+
+def _numeric_defs(par_defs):
+    """``{name: float}`` of the definitions in *par_defs* that resolve to a
+    real number, every definition substituted into the others."""
+    from SLiCAP.SLiCAPmath import fullSubs
+    out = {}
+    for symbol, expr in par_defs.items():
+        if expr is None:
+            continue
+        try:
+            out[str(symbol)] = float(sp.N(fullSubs(expr, par_defs)))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _filter_params(obj):
+    """``{name: float}`` of a filter evaluated by makeFilter(): its
+    parameter values and its sample period ``Ts``."""
+    out = {}
+    for key, value in (getattr(obj, "values", None) or {}).items():
+        try:
+            out[str(key)] = float(value)
+        except (TypeError, ValueError):
+            continue
+    if getattr(obj, "Ts", None) is not None:
+        out["Ts"] = float(obj.Ts)
+    return out
 
 
 def _sweep_axis(start, stop, num, sweepMethod):
@@ -2077,8 +2178,12 @@ def makeDataset(sources, x=None, start=None, stop=None, num=None,
     :param stop: end of the range, as *start*
     :param num: number of points, without data
     :param method: "log" or "lin", without data
-    :param params: parameter definitions for limits that name a parameter,
-                   the dict ``selectPars()`` returns
+    :param params: parameter definitions, the dict ``selectPars()``
+                   returns: for limits that name a parameter, and, where
+                   they resolve to a number, as parameters of the dataset
+                   that the expressions of ``make_traces`` may use. A
+                   filter source adds its parameter values and its ``Ts``
+                   as ``NAME.key``
     :type params: dict, NoneType
     :return: the dataset
     :rtype: SLiCAPtraces.dataset
@@ -2091,6 +2196,19 @@ def makeDataset(sources, x=None, start=None, stop=None, num=None,
         raise ValueError("makeDataset: give the sources as a dict "
                          "{name: result}")
     found = {name: _dataset_source(name, src) for name, src in sources.items()}
+    ragged = [name for name, (kind, _dom, obj) in found.items()
+              if kind == "data" and obj.ragged]
+    if ragged:
+        # runs on different grids have no common points to combine on
+        if len(found) > 1:
+            raise ValueError("makeDataset: the runs of {0} lie on different "
+                             "grids and cannot be combined with other "
+                             "sources".format(ragged[0]))
+        name, (_kind, _dom, data) = next(iter(found.items()))
+        out = _prefixed(name, data)
+        for key, value in _numeric_defs(_sweep_par_defs(None, params)).items():
+            out.params.setdefault(key, value)
+        return out
     axisless = [name for name, (kind, dom, _o) in found.items()
                 if kind == "data" and dom is None]
     if axisless:
@@ -2200,6 +2318,11 @@ def makeDataset(sources, x=None, start=None, stop=None, num=None,
     signals, units, params, step_params = {}, {x_name: x_units}, {}, {}
     sampled, runs_of = bool(filters_in_time), {}
     for name, (kind, _dom, obj) in found.items():
+        if kind == "filter":
+            # the evaluation of the filter (makeFilter): its parameter
+            # values and its sample period (Specs 21.3.d)
+            for key, value in _filter_params(obj).items():
+                params["{0}.{1}".format(name, key)] = value
         if kind == "data":
             for key, values in obj.signals.items():
                 signals["{0}.{1}".format(name, key)] = values
@@ -2260,12 +2383,400 @@ def makeDataset(sources, x=None, start=None, stop=None, num=None,
             values = np.asarray(values)
             if values.ndim == 1:
                 signals[key] = np.tile(values, (n_runs, 1))
+    # the parameter definitions of params= that resolve to a number, under
+    # their own names (Specs 21.3.c)
+    for key, value in _numeric_defs(limit_defs).items():
+        params.setdefault(key, value)
     only = next(iter(found.values())) if len(found) == 1 else None
     gain_type = (getattr(only[2], "gainType", None)
                  if only is not None and only[0] == "slicap" else None)
     return dataset(x_name=x_name, x_data=xs, signals=signals,
                    step_params=step_params, params=params, units=units,
                    gain_type=gain_type, sampled=sampled)
+
+# ---------------------------------------------------------------------------
+# Data files: numeric data from a project script to the GUI (CSVDATA.md,
+# Anton, 2026-12-05). One run per file, in csv/ next to the specification
+# files, told apart from them by the signature on line 1.
+# ---------------------------------------------------------------------------
+
+#: the first cell of a data file (CSVDATA.md F.2)
+DATA_SIGNATURE = "SLiCAP dataset"
+#: the format version this module writes and reads
+DATA_VERSION = "1"
+#: the first cell of a specification file (specs2csv)
+SPEC_SIGNATURE = "symbol"
+
+
+def _first_cell(path):
+    """The first cell of line 1 of the file *path*, stripped, or None when
+    the file cannot be read."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            line = f.readline()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return line.split(",")[0].strip()
+
+
+def is_data_file(path) -> bool:
+    """True when the file *path* starts with the signature of a data file."""
+    return _first_cell(path) == DATA_SIGNATURE
+
+
+def is_spec_file(path) -> bool:
+    """True when the file *path* starts with the signature of a
+    specification file."""
+    cell = _first_cell(path)
+    return cell is not None and cell.lower() == SPEC_SIGNATURE
+
+
+def _data_path(file):
+    """The path of a data file: *file* relative to ``ini.csv_path``."""
+    from pathlib import Path
+    path = Path(str(file))
+    return path if path.is_absolute() else Path(ini.csv_path) / path
+
+
+def _data_header(path):
+    """``(lines, x_name, columns, units, params)`` of the data file *path*:
+    every line split into cells, the abscissa name, the names of the other
+    columns as written, their units ``{column: unit}`` with the abscissa
+    included, and the parameters of line 1. Raises ValueError with the
+    cause for a file of another format."""
+    with open(path, encoding="utf-8") as f:
+        lines = [line.rstrip("\r\n").split(",") for line in f
+                 if line.strip()]
+    if not lines or lines[0][0].strip() != DATA_SIGNATURE:
+        first = lines[0][0].strip() if lines else ""
+        what = ("a specification file" if first.lower() == SPEC_SIGNATURE
+                else "not a data file")
+        raise ValueError("%s is %s: its first cell is %r, not %r"
+                         % (path, what, first, DATA_SIGNATURE))
+    head = [c.strip() for c in lines[0]]
+    if len(head) < 2 or head[1] != DATA_VERSION:
+        raise ValueError("%s: format version %r; this SLiCAP reads version %s"
+                         % (path, head[1] if len(head) > 1 else "", DATA_VERSION))
+    params = {}
+    for cell in head[2:]:
+        if not cell:
+            continue
+        name, sep, value = cell.partition("=")
+        name = name.strip()
+        try:
+            if not sep or not name.isidentifier():
+                raise ValueError
+            params[name] = float(value)
+        except ValueError:
+            raise ValueError("%s, line 1: %r is not a parameter name=number"
+                             % (path, cell)) from None
+    if len(lines) < 3:
+        raise ValueError("%s: a data file has the names on line 2 and the "
+                         "units on line 3" % path)
+    names = [c.strip() for c in lines[1]]
+    units = [c.strip() for c in lines[2]]
+    if len(units) != len(names):
+        raise ValueError("%s: %d names on line 2 and %d units on line 3"
+                         % (path, len(names), len(units)))
+    if len(names) < 2 or not names[0].isidentifier():
+        raise ValueError("%s, line 2: the abscissa and at least one signal, "
+                         "named with Python identifiers" % path)
+    for name in names[1:]:
+        base = name[:-3] if name.endswith((":re", ":im")) else name
+        if not base.isidentifier():
+            raise ValueError("%s, line 2: %r is not a Python identifier"
+                             % (path, name))
+    return lines, names[0], names[1:], dict(zip(names, units)), params
+
+
+def data_file_info(file):
+    """``(x_name, signals, units, params)`` of the data file *file* (in
+    ``ini.csv_path``), read from its header only: what the GUI lists
+    before anything runs. *signals* are the signal names, a complex
+    signal once. Raises ValueError for a file of another format."""
+    _lines, x_name, columns, units, params = _data_header(_data_path(file))
+    signals = []
+    for column in columns:
+        name = column[:-3] if column.endswith((":re", ":im")) else column
+        if name not in signals:
+            signals.append(name)
+    return x_name, signals, {k.rsplit(":", 1)[0]: v for k, v in units.items()}, params
+
+
+def csv2dataset(file):
+    """
+    Reads a data file (CSVDATA.md) into a :class:`dataset`, for
+    :func:`make_traces` and :func:`makeDataset`. A data file carries the
+    results of one run that a project script computed, written by
+    :func:`dataset2csv`::
+
+        MEAS = sl.csv2dataset("meas.csv")
+        T1   = sl.make_traces(MEAS, ["dB_20(H)"])
+
+    The file starts with the signature ``SLiCAP dataset`` and the format
+    version; its further cells on line 1 are the parameters of the run, in
+    ``dataset.params``. Line 2 holds the names, the abscissa first, line 3
+    the units, and every further line one point. A complex signal is the
+    column pair ``<name>:re``, ``<name>:im``. A specification file is
+    refused.
+
+    :param file: the file name in the project's csv folder (``ini.csv_path``)
+    :type file: str
+    :return: the data of the run
+    :rtype: SLiCAPtraces.dataset
+    :raises ValueError: a file of another format, or a cell that is not a
+                        number
+    """
+    path = _data_path(file)
+    lines, x_name, columns, units, params = _data_header(path)
+    width = len(columns) + 1
+    rows = []
+    for number, cells in enumerate(lines[3:], start=4):
+        if len(cells) != width:
+            raise ValueError("%s, line %d: %d cells, expected %d"
+                             % (path, number, len(cells), width))
+        try:
+            rows.append([float(c) for c in cells])
+        except ValueError:
+            raise ValueError("%s, line %d: a cell that is not a number"
+                             % (path, number)) from None
+    table = np.array(rows, dtype=float).reshape(-1, width)
+    signals, out_units = {}, {}
+    if units.get(x_name):
+        out_units[x_name] = units[x_name]
+    i = 0
+    while i < len(columns):
+        name = columns[i]
+        if name.endswith(":re"):
+            base = name[:-3]
+            if i + 1 >= len(columns) or columns[i + 1] != base + ":im":
+                raise ValueError("%s, line 2: %s must be followed by %s:im"
+                                 % (path, name, base))
+            signals[base] = table[:, i + 1] + 1j * table[:, i + 2]
+            i += 2
+        elif name.endswith(":im"):
+            raise ValueError("%s, line 2: %s without %s:re before it"
+                             % (path, name, name[:-3]))
+        else:
+            base = name
+            signals[base] = table[:, i + 1]
+            i += 1
+        if units.get(name):
+            out_units[base] = units[name]
+    return dataset(x_name=x_name, x_data=table[:, 0], signals=signals,
+                   params=params, units=out_units)
+
+
+def dataset2csv(data, file):
+    """
+    Writes ONE run of data as a data file (CSVDATA.md) in the project's csv
+    folder, for :func:`csv2dataset` and the GUI. A project script uses it
+    to hand numeric results to the instruction files::
+
+        sl.dataset2csv(sl.dataset("frequency", f, {"H": H}, units={"H": "V/V"},
+                                  params={"f_p": 16e6}), "meas.csv")
+
+    The parameters of the dataset go on line 1, as numbers. A complex
+    signal is written as two columns. A stepped dataset is refused: one
+    file holds one run.
+
+    :param data: the data of one run
+    :type data: SLiCAPtraces.dataset
+    :param file: the file name in ``ini.csv_path``
+    :type file: str
+    :return: the path written
+    :rtype: pathlib.Path
+    :raises ValueError: a stepped dataset, data without an abscissa, a name
+                        that is not a Python identifier, a parameter that is
+                        not a number, or a signal of another length
+    """
+    if not isinstance(data, dataset):
+        raise TypeError("dataset2csv: give a dataset")
+    if data.stepped or data.ragged:
+        raise ValueError("dataset2csv: a data file holds one run; write each "
+                         "run to a file of its own")
+    if data.x_data is None or not data.x_name or not str(data.x_name).isidentifier():
+        raise ValueError("dataset2csv: the data needs an abscissa named with "
+                         "a Python identifier")
+    x = np.asarray(data.x_data, dtype=float).reshape(-1)
+    head = [DATA_SIGNATURE, DATA_VERSION]
+    for name, value in data.params.items():
+        if not str(name).isidentifier():
+            raise ValueError("dataset2csv: parameter %r is not a Python "
+                             "identifier" % (name,))
+        try:
+            head.append("%s=%r" % (name, float(value)))
+        except (TypeError, ValueError):
+            raise ValueError("dataset2csv: parameter %s = %r is not a number"
+                             % (name, value)) from None
+    names, units, columns = [data.x_name], [data.units.get(data.x_name, "")], [x]
+    for name, values in data.signals.items():
+        if not str(name).isidentifier():
+            raise ValueError("dataset2csv: signal %r is not a Python "
+                             "identifier" % (name,))
+        values = np.asarray(values).reshape(-1)
+        if values.size != x.size:
+            raise ValueError("dataset2csv: signal %s has %d values, the "
+                             "abscissa %d" % (name, values.size, x.size))
+        unit = str(data.units.get(name, "") or "")
+        if np.iscomplexobj(values):
+            names += [name + ":re", name + ":im"]
+            units += [unit, unit]
+            columns += [values.real.astype(float), values.imag.astype(float)]
+        else:
+            names.append(name)
+            units.append(unit)
+            columns.append(values.astype(float))
+    for text in names + units:
+        if "," in text:
+            raise ValueError("dataset2csv: %r holds a comma" % (text,))
+    path = _data_path(file)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(",".join(head) + "\n")
+        f.write(",".join(names) + "\n")
+        f.write(",".join(units) + "\n")
+        for row in np.column_stack(columns):
+            f.write(",".join(repr(float(v)) for v in row) + "\n")
+    return path
+
+
+def data_var_name(file_name: str) -> str:
+    """The variable an instruction file loads a data file into:
+    ``DATA_<stem>`` with the stem made a valid identifier fragment
+    (``meas.csv`` -> ``DATA_meas``), as ``SPECS_<stem>`` for a
+    specification file."""
+    import re
+    name = str(file_name).strip()
+    stem = name.rsplit(".", 1)[0] if "." in name else name
+    frag = re.sub(r"\W", "_", stem).strip("_") or "data"
+    if frag[0].isdigit():
+        frag = "_" + frag
+    return "DATA_" + frag
+
+
+def makeSpectrum(data, signals=None, window="hanning", order=None,
+                 start=None, stop=None, density=False):
+    """ONE frequency-domain :class:`dataset` from the time-domain signals
+    of *data*, the single-sided spectrum of each (SystemExtensionSpecs.md
+    17.11.5)::
+
+        D = sl.makeSpectrum(R.dataset("ref"), ["phi_err"], density=True)
+        S = sl.makeDataset({"CLK": D})
+        T = sl.make_traces(S, [{"y": "dB_10(CLK.phi_err/(2*pi*1e4)**2)"}])
+        L = sl.measure(S, "RMS_NOISE(CLK.phi_err)/(2*pi*1e4)", units="s")
+
+    The signals of the result are the spectra, so every expression of
+    the traces applies to them unchanged: ``mag``, ``phase`` and
+    ``dB_20`` on an amplitude spectrum, ``dB_10`` and the goal function
+    ``RMS_NOISE`` on a squared density, ``dB_20`` on an amplitude
+    density, exactly as on a SLiCAP or NGspice noise
+    spectrum. :func:`SLiCAP.SLiCAPmath.fftSpectrum` defines the two
+    scalings; the choice is *density*.
+
+    A METHOD ON THE SYSTEM RESULT was considered and REJECTED (Anton,
+    2026-11-27, Specs 17.11.6): a derived waveform is what makeDataset
+    is for, and a method would put the same arithmetic in a second
+    place.
+
+    The samples must be EQUALLY SPACED, which is what the function
+    checks. A system run is, by construction: every sample sits at an
+    integer master tick. An NGspice transient is not, and SLiCAP
+    linearizes it in the instruction before an FFT. Resampling here was
+    REJECTED (Anton, 2026-11-25, makeDataset): interpolation is not
+    exact. THE ORDER OF AN INTERPOLATION IS THEREFORE NOT A PARAMETER
+    (Anton, 2026-11-28), and neither is the number of points: it
+    follows from the record, and ``rfft`` needs no power of two. What
+    *start* and *stop* are for is to leave the settling out. A sample
+    within half a sample interval of *start* or *stop* lies AT it, so a
+    limit that falls on a sample is not decided by the last bit of the
+    time axis.
+
+    :param data: a dataset in the time domain, such as
+                 ``R.dataset("ref")`` of a system run
+    :type data: SLiCAPtraces.dataset
+    :param signals: the signals to transform, or None for all of them.
+                    A spectrum has no meaning for every signal: a
+                    counter or a wrap count is a signal, not a waveform.
+    :type signals: list, tuple, NoneType
+    :param window: the FFT window, as in the NGspice instruction;
+                   "hanning" is the default there and here
+    :type window: str
+    :param order: the shape of the gaussian window
+    :type order: float, NoneType
+    :param start: the first time to transform, SLiCAP notation, or None
+                  for the start of the record
+    :param stop: the last time, as *start*
+    :param density: False for an amplitude spectrum, True for a squared
+                    density per Hz, "amplitude" for an amplitude density
+                    per square root of Hz. A mean over several runs is made
+                    by ``sl.runSpectrum()``.
+    :type density: bool, str
+    :return: the dataset, with "frequency" as its abscissa
+    :rtype: SLiCAPtraces.dataset
+    :raises TypeError: *data* is not a dataset
+    :raises ValueError: not a time-domain dataset, samples that are not
+                        equally spaced, an unknown signal, or a range
+                        that holds fewer than two samples
+    """
+    from SLiCAP.SLiCAPmath import fftSpectrum
+    if not isinstance(data, dataset):
+        raise TypeError("makeSpectrum: give a dataset, such as "
+                        "R.dataset('ref') of a system run")
+    if data.ragged:
+        raise ValueError("makeSpectrum: the runs of this data lie on different "
+                         "grids; make the spectrum of each run separately")
+    if str(data.x_name).lower() not in _TIME_X or data.x_data is None:
+        raise ValueError("makeSpectrum: the data must be in the time domain; "
+                         "this one has %r as its abscissa" % (data.x_name,))
+    x = np.asarray(data.x_data, dtype=float)
+    if x.size < 2:
+        raise ValueError("makeSpectrum: a spectrum needs at least two samples")
+    steps = np.diff(x)
+    if np.max(np.abs(steps - steps[0])) > 1e-6 * abs(steps[0]):
+        raise ValueError(
+            "makeSpectrum: the samples are not equally spaced, so their "
+            "spectrum is not defined; a system run is equally spaced, and an "
+            "NGspice transient is linearized by the instruction before its "
+            "FFT. Interpolating here was REJECTED: it is not exact")
+    dt = float(steps[0])
+    lo = x[0] if start is None else _sweep_limit(start, {})
+    hi = x[-1] if stop is None else _sweep_limit(stop, {})
+    # a sample within half an interval of a limit lies AT it, so a limit
+    # that falls on a sample is not decided by the last bit of the time
+    # axis: 50000 * 1e-6 is not the double 0.05
+    keep = (x >= lo - 0.5 * dt) & (x <= hi + 0.5 * dt)
+    if int(np.count_nonzero(keep)) < 2:
+        raise ValueError("makeSpectrum: start %g, stop %g holds %d of the %d "
+                         "samples; a spectrum needs at least two"
+                         % (lo, hi, int(np.count_nonzero(keep)), x.size))
+    names = list(data.signals) if signals is None else [str(n) for n in signals]
+    unknown = [n for n in names if n not in data.signals]
+    if unknown:
+        raise ValueError("makeSpectrum: no signal %s in the data; it has: %s"
+                         % (", ".join(repr(n) for n in unknown),
+                            ", ".join(data.signals) or "none"))
+    out, units, freq = {}, {"frequency": "Hz"}, None
+    for name in names:
+        values = np.asarray(data.signals[name])
+        if values.ndim == 1:
+            freq, spectrum = fftSpectrum(values[keep], dt, window, order,
+                                         density)
+        else:
+            rows = [fftSpectrum(row[keep], dt, window, order, density)
+                    for row in values]
+            freq, spectrum = rows[0][0], np.vstack([r[1] for r in rows])
+        out[name] = spectrum
+        unit = (data.units or {}).get(name)
+        if unit:
+            if density == "amplitude":
+                units[name] = "%s/sqrt(Hz)" % unit
+            elif density:
+                units[name] = "(%s)^2/Hz" % unit
+            else:
+                units[name] = unit
+    return dataset("frequency", freq, out, dict(data.step_params or {}),
+                   dict(data.params or {}), units=units)
+
 
 # The trace names of the attributes of a swept SLiCAP result: what the
 # quantity IS, the transfer H_s at s = j 2 pi f, its numerator N_s and its

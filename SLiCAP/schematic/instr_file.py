@@ -591,10 +591,14 @@ def trace_set_of(text: str, result: str):
     for stmt in tree.body:
         bound = _bound_in(stmt)
         value = getattr(stmt, "value", None)
+        source = getattr(value, "value", None)
+        # SP1.record.traces: the record of an averaged spectrum
+        if isinstance(source, ast.Attribute) and source.attr == "record":
+            source = source.value
         if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
                 and isinstance(stmt.targets[0], ast.Name)
                 and isinstance(value, ast.Attribute) and value.attr == "traces"
-                and isinstance(value.value, ast.Name) and value.value.id == result):
+                and isinstance(source, ast.Name) and source.id == result):
             found = stmt.targets[0].id
         elif result in bound or found in bound:
             found = None          # the run, or that trace set, is bound anew
@@ -798,17 +802,21 @@ def main_py_source(project_name: str, instr_stem: str | None = None,
         init_line = f"sl.initProject({quoted(project_name)})"
     lines = [_IMPORT_LINE, init_line]
     if instr_stem:
-        lines.append(f"import {instr_stem}")
-        # Design-data manifest (SLNG.md): after the instruction file ran,
-        # walk its namespace and index the results for the Design data
-        # panel. Guarded — a manifest problem must never fail the run.
+        # Design-data manifest (SLNG.md): after the run, index the results
+        # of the instruction file and of the project files it imported for
+        # the Design data panel. "finally": a run that stops with an error
+        # records the files that finished. Guarded: a manifest problem must
+        # never fail the run.
         lines += [
             "try:",
-            "    from SLiCAP.schematic.design_data import write_manifest",
-            f"    write_manifest(vars({instr_stem}), "
-            f"{quoted(instr_stem + '.py')})",
-            "except Exception as e:",
-            "    print('Warning: design-data manifest not written:', e)",
+            f"    import {instr_stem}",
+            "finally:",
+            "    try:",
+            "        from SLiCAP.schematic.design_data import "
+            "write_run_manifest",
+            f"        write_run_manifest({quoted(instr_stem)})",
+            "    except Exception as e:",
+            "        print('Warning: design-data manifest not written:', e)",
         ]
     return "\n".join(lines) + "\n"
 

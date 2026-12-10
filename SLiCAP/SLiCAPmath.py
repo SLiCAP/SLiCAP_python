@@ -4864,6 +4864,153 @@ def goal_rms_noise(x, y):
     return float(np.sqrt(max(goal_int(x, y), 0.0)))
 
 
+#: the FFT windows, by the names the NGspice instruction already uses for
+#: ``specwindow`` (SLiCAPngspice: ``fft={"window": ..., "order": ...}``), so
+#: one vocabulary serves both backends
+_FFT_WINDOWS = ("none", "rectangular", "hanning", "hamming", "blackman",
+                "bartlet", "bartlett", "triangle", "flattop", "gaussian")
+
+
+def fftWindow(name, n, order=None):
+    """The window of *n* samples called *name*, as an array.
+
+    The names are those of the NGspice instruction: "none" or
+    "rectangular" (no window), "hanning", "hamming", "blackman",
+    "bartlet", "bartlett" or "triangle" (the triangular window),
+    "flattop" and "gaussian".
+
+    *order* is the shape of the gaussian window: the number of standard
+    deviations between its centre and its edge, so a higher order is a
+    narrower window. The default is 2.5. THAT IS SLiCAP's DEFINITION.
+    NGspice's ``specwindoworder`` has a formula of its own, so the same
+    number does not give the same window there. The other windows take
+    no order.
+
+    A window trades resolution for leakage. Two of its numbers matter,
+    and :func:`fftSpectrum` applies the right one: the coherent gain
+    ``sum(w)`` scales the amplitude of a tone, the noise bandwidth
+    ``sum(w^2)`` scales a density.
+
+    The windows are PERIODIC, the form for spectral analysis: a window
+    of n samples repeats with period n, so its own spectrum falls on the
+    bins. The SYMMETRIC form, which numpy's ``hanning`` and its family
+    give and which belongs to filter design, was tried and REVERTED
+    (2026-11-28): it made a tone sitting exactly on a bin read 3e-6 too
+    high. A gaussian window does not reach zero at its edges whatever
+    its form, so with it a tone on a bin still leaks a little.
+
+    :param name: the window, one of the names above
+    :type name: str
+    :param n: the number of samples
+    :type n: int
+    :param order: the shape of the gaussian window; None for its default
+    :type order: float, NoneType
+    :return: the window, shape (n,)
+    :rtype: numpy.ndarray
+    :raises ValueError: an unknown name, or fewer than one sample
+    """
+    key = str(name).lower()
+    if key not in _FFT_WINDOWS:
+        raise ValueError("unknown FFT window %r; SLiCAP has: %s"
+                         % (name, ", ".join(_FFT_WINDOWS)))
+    n = int(n)
+    if n < 1:
+        raise ValueError("an FFT window needs at least one sample")
+    if key in ("none", "rectangular"):
+        return np.ones(n)
+    from scipy.signal import windows as _w
+    if key == "gaussian":
+        return _w.gaussian(n, std=max(n, 2) / (2.0 * float(2.5 if order is None
+                                                           else order)),
+                           sym=False)
+    shape = {"hanning": _w.hann, "hamming": _w.hamming,
+             "blackman": _w.blackman, "bartlet": _w.bartlett,
+             "bartlett": _w.bartlett, "triangle": _w.bartlett,
+             "flattop": _w.flattop}[key]
+    return shape(n, sym=False)
+
+
+def fftSpectrum(y, dt, window="hanning", order=None, density=False):
+    """The single-sided spectrum of the real signal *y*, sampled every
+    *dt* seconds: ``(f, S)``.
+
+    In words: the signal is multiplied by the window, transformed with
+    one real FFT, and scaled so that the answer is either the amplitude
+    of a tone or a power density. With *N* the number of samples, w the
+    window of :func:`fftWindow` and
+
+        X[k] = sum over n of w[n] y[n] exp(-i 2 pi k n / N),
+
+    the frequencies are f[k] = k / (N dt) for k = 0 ... N//2, and
+
+    - *density* False: S[k] = 2 X[k] / sum(w), COMPLEX. ``abs(S[k])`` is
+      the amplitude of a sine on bin k and ``angle(S[k])`` its phase.
+      This is what NGspice's ``fft`` gives.
+    - *density* True: S[k] = 2 dt abs(X[k])^2 / sum(w^2), REAL, in the
+      units of y SQUARED per Hz. Its integral over the band is the mean
+      square of y, so the goal function ``RMS_NOISE`` on it gives the
+      RMS of y, as it does for a SLiCAP or NGspice noise spectrum.
+    - *density* "amplitude": the square root of that density, REAL, in
+      the units of y per square root of Hz. It is what a noise floor is
+      quoted in. ``RMS_NOISE`` is NOT for it, because that goal function
+      integrates a squared density.
+
+    The amplitude density as a third value of *density* was chosen over a
+    second argument on 2026-12-09: ``density`` already says "a density",
+    and a flag that only has a meaning next to it would allow a
+    combination that means nothing.
+
+    The DC bin, and for an even *N* the Nyquist bin, have no mirror bin
+    and are not doubled.
+
+    A tone that does not fall on a bin is spread over neighbouring bins
+    and reads low; that is what the window limits, and "flattop" limits
+    it most.
+
+    :param y: the signal, shape (n,)
+    :type y: numpy.ndarray
+    :param dt: the sample interval in s
+    :type dt: float
+    :param window: the window, see :func:`fftWindow`
+    :type window: str
+    :param order: the shape of the gaussian window
+    :type order: float, NoneType
+    :param density: False for an amplitude, True for a squared density,
+                    "amplitude" for an amplitude density
+    :type density: bool, str
+    :return: ``(f, S)``, both shape (n//2 + 1,)
+    :rtype: tuple
+    :raises ValueError: not one signal, fewer than two samples, a
+                        sample interval that is not positive, or a
+                        *density* that is not False, True or "amplitude"
+    """
+    if not (isinstance(density, (bool, np.bool_)) or density == "amplitude"):
+        raise ValueError("fftSpectrum: density is False, True or "
+                         "\"amplitude\", not %r" % (density,))
+    y = np.asarray(y, dtype=float)
+    if y.ndim != 1:
+        raise ValueError("fftSpectrum: give ONE signal, shape (n,)")
+    n = y.size
+    if n < 2:
+        raise ValueError("fftSpectrum: a spectrum needs at least two samples")
+    dt = float(dt)
+    if not dt > 0.0:
+        raise ValueError("fftSpectrum: the sample interval must be positive")
+    w = fftWindow(window, n, order)
+    X = np.fft.rfft(y * w)
+    f = np.fft.rfftfreq(n, dt)
+    if density:                       # True or "amplitude": squared density
+        S = 2.0 * dt * np.abs(X) ** 2 / np.sum(w ** 2)
+    else:
+        S = 2.0 * X / np.sum(w)
+    S[0] /= 2.0                       # no mirror bin at DC
+    if n % 2 == 0:
+        S[-1] /= 2.0                  # nor at Nyquist, with an even N
+    if density == "amplitude":        # the root of the SQUARED density, last
+        S = np.sqrt(S)
+    return f, S
+
+
 _GOAL_FUNCTIONS = [
     ("rms",            goal_rms,        []),
     ("rms noise",      goal_rms_noise,  []),

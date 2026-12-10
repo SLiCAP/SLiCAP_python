@@ -2,12 +2,13 @@ import base64
 import re
 from enum import Enum, auto
 
-from PySide6.QtWidgets import (
+from PySide6.QtWidgets import (QApplication, 
     QGraphicsView, QGraphicsScene, QGraphicsPathItem, QGraphicsItem,
     QGraphicsEllipseItem, QGraphicsSimpleTextItem,
 )
 from PySide6.QtCore import Qt, QEvent, QPointF, QRectF, Signal, QTimer
-from PySide6.QtGui import QPainter, QPen, QBrush, QColor, QPainterPath, QTransform, QPixmap, QPolygonF
+from PySide6.QtGui import (QPainter, QPen, QBrush, QColor, QPainterPath, QTransform,
+                           QPixmap, QPolygonF, QMouseEvent)
 
 from . import config as _config
 from . import dialects
@@ -547,6 +548,7 @@ class SchematicScene(QGraphicsScene):
                     'points':       [(p.x(), p.y()) for p in item.points],
                     'net_name':     item.net_name,
                     'display_name': item.display_name,
+                    'plot_label':   item.plot_label,
                     'label_offset': (item.label_offset.x(), item.label_offset.y()),
                 })
             elif isinstance(item, FreeTextItem):
@@ -922,6 +924,7 @@ class SchematicScene(QGraphicsScene):
                 wire = WireItem(pts)
                 wire.net_name     = data['net_name']
                 wire.display_name = data['display_name']
+                wire.plot_label   = data.get('plot_label', "")
                 wire.label_offset = QPointF(*data['label_offset'])
                 self.addItem(wire)
                 wire.update_label()
@@ -2238,6 +2241,7 @@ class SchematicScene(QGraphicsScene):
         (a port's or ground's) goes on both, as on every wire of its net."""
         net_name      = wire.net_name
         display_name  = wire.display_name
+        plot_label    = wire.plot_label
         net_locked    = wire.net_locked
         user_net_name = wire._user_net_name
         label_offset  = QPointF(wire.label_offset)
@@ -2250,6 +2254,7 @@ class SchematicScene(QGraphicsScene):
                     w.net_name       = net_name
                     w._user_net_name = user_net_name
                     w.display_name   = display_name
+                    w.plot_label     = plot_label
                     w.label_offset   = label_offset
                 elif net_locked:
                     w.net_name = net_name
@@ -2395,6 +2400,7 @@ class SchematicScene(QGraphicsScene):
                 nw._user_net_name = src._user_net_name
                 nw.net_locked     = src.net_locked
                 nw.display_name   = src.display_name
+                nw.plot_label     = src.plot_label
                 nw.label_offset   = QPointF(src.label_offset)
                 self.addItem(nw)
                 nw.update_label()
@@ -2421,6 +2427,7 @@ class SchematicScene(QGraphicsScene):
             user_net       = wire._user_net_name
             net_locked     = wire.net_locked
             display_name   = wire.display_name
+            plot_label     = wire.plot_label
             label_offset   = QPointF(wire.label_offset)
             self.removeItem(wire)
             for i, (a, b) in enumerate(zip(pts_copy, pts_copy[1:])):
@@ -2430,6 +2437,7 @@ class SchematicScene(QGraphicsScene):
                     nw._user_net_name = user_net
                     nw.net_locked     = net_locked
                     nw.display_name   = display_name
+                    nw.plot_label     = plot_label
                     nw.label_offset   = label_offset
                 self.addItem(nw)
                 nw.update_label()
@@ -2714,6 +2722,7 @@ class SchematicScene(QGraphicsScene):
                     points=[(p.x(), p.y()) for p in item.points],
                     net_name=item.net_name,
                     display_name=item.display_name,
+                    plot_label=item.plot_label,
                     label_offset=(item.label_offset.x(), item.label_offset.y()),
                     net_locked=item.net_locked,
                     user_net_name=item._user_net_name,
@@ -2981,6 +2990,7 @@ class SchematicScene(QGraphicsScene):
             wire = WireItem([QPointF(x, y) for x, y in wd.points])
             wire.net_name        = wd.net_name
             wire.display_name    = wd.display_name
+            wire.plot_label      = getattr(wd, "plot_label", "")
             wire.label_offset    = QPointF(*wd.label_offset)
             wire.net_locked      = wd.net_locked
             wire._user_net_name  = wd.user_net_name
@@ -3408,9 +3418,22 @@ class SchematicScene(QGraphicsScene):
                 break
         view     = self.views()[0] if self.views() else None
         panel    = view.parent() if view else None
-        ngspice  = getattr(panel, '_sch_type', None) == 'ngspice'
+        sch_type = getattr(panel, '_sch_type', None)
+        ngspice  = sch_type == 'ngspice'
+        properties = None
+        if sch_type == 'system':
+            # the net's properties: the type from the symbol, the resolved
+            # ones from the most recent run (Specs 18.12.2, step 13.8.b)
+            from .system_dialect import net_properties
+            from .component_item import ComponentItem
+            comps = [i for i in self.items() if isinstance(i, ComponentItem)]
+            wires = [i for i in self.items() if isinstance(i, WireItem)
+                     and not getattr(i, "_preview", False)]
+            properties = net_properties(comps, wires, wire)
         dlg = NetLabelDialog(canon_name, canon_display, locked=wire.net_locked,
-                             offer_dc=ngspice, show_dc=wire.show_dc_voltage)
+                             offer_dc=ngspice, show_dc=wire.show_dc_voltage,
+                             offer_label=sch_type == 'system',
+                             label=wire.plot_label, properties=properties)
         if dlg.exec():
             self._push_undo()
             new_name = dlg.net_name() if not wire.net_locked else wire.net_name
@@ -3426,6 +3449,7 @@ class SchematicScene(QGraphicsScene):
                 wire.net_name       = new_name
                 wire._user_net_name = new_name
             wire.display_name = dlg.display()
+            wire.plot_label   = dlg.plot_label()
             if ngspice:
                 # DC annotation belongs to the clicked segment only (one
                 # "V: <value>" per net is the user's choice of placement).
@@ -3685,6 +3709,7 @@ class SchematicScene(QGraphicsScene):
                 edit_mode=True,
                 style=self.style,
                 latex_scale=item.latex_scale,
+                dialect=getattr(self, "sch_type", "slicap"),
             )
             if dlg.exec():
                 self._push_undo()
@@ -4075,6 +4100,8 @@ class SchematicView(QGraphicsView):
         self._panning   = False
         self._pan_start = None
         self._rb_start  = None   # viewport pos where left-drag started
+        # a right press held back until it is known to be a click or a drag
+        self._right_press = None
 
         QTimer.singleShot(0, self._init_view)
 
@@ -4142,19 +4169,34 @@ class SchematicView(QGraphicsView):
         r = r.adjusted(-margin, -margin, margin, margin)
         self.fitInView(r, Qt.KeepAspectRatio)
 
-    # ── pan (middle mouse) ───────────────────────────────────────────────────
+    # ── pan (middle mouse, or a right-button drag) ──────────────────────────
+
+    def _begin_pan(self, event) -> None:
+        self._panning   = True
+        self._pan_start = event.position().toPoint()
+        self.setCursor(Qt.ClosedHandCursor)
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MiddleButton:
-            self._panning   = True
-            self._pan_start = event.position().toPoint()
-            self.setCursor(Qt.ClosedHandCursor)
+            self._begin_pan(event)
+        elif event.button() == Qt.RightButton:
+            # Held back: a right-button DRAG pans, as in Cadence, for a
+            # touchpad without a middle button (Anton, 2026-12-02); a right
+            # CLICK keeps its meaning (it finishes the wire, opens a
+            # hyperlink's menu) and reaches the scene on release.
+            self._right_press = (event.position(), event.globalPosition(),
+                                 event.modifiers())
         else:
             if event.button() == Qt.LeftButton:
                 self._rb_start = event.position().toPoint()
             super().mousePressEvent(event)
 
     def mouseMoveEvent(self, event):
+        if (self._right_press is not None and event.buttons() & Qt.RightButton
+                and (event.position() - self._right_press[0]).manhattanLength()
+                >= QApplication.startDragDistance()):
+            self._right_press = None
+            self._begin_pan(event)
         if self._panning:
             delta           = event.position().toPoint() - self._pan_start
             self._pan_start = event.position().toPoint()
@@ -4186,9 +4228,16 @@ class SchematicView(QGraphicsView):
                             item.setSelected(False)
 
     def mouseReleaseEvent(self, event):
-        if event.button() == Qt.MiddleButton:
+        if self._panning and event.button() in (Qt.MiddleButton, Qt.RightButton):
             self._panning = False
             self.unsetCursor()
+        elif event.button() == Qt.RightButton and self._right_press is not None:
+            pos, gpos, mods = self._right_press
+            self._right_press = None
+            super().mousePressEvent(QMouseEvent(
+                QEvent.MouseButtonPress, pos, gpos, Qt.RightButton,
+                Qt.RightButton, mods))
+            super().mouseReleaseEvent(event)
         else:
             rb_start = self._rb_start
             if event.button() == Qt.LeftButton:

@@ -89,15 +89,27 @@ class Record:
 
     def values(self):
         """``(ticks, y)`` of the whole signal, chunks included: the integer
-        master tick of every sample and its value."""
-        xs, ys = [], []
+        master tick of every sample and its value.
+
+        Without chunks these are the recording buffers themselves, not a
+        copy: the caller takes them over after the run. A copy held every
+        signal twice and was REMOVED (Anton, 2026-12-10). With chunks the
+        arrays are filled one chunk at a time, so only one chunk is in
+        memory beside the result."""
+        if not self._chunks:
+            return self._x[:self._n], self._y[:self._n]
+        x = np.empty(self.total, dtype=np.int64)
+        y = np.empty(self.total, dtype=self.dtype)
+        at = 0
         for path in self._chunks:
             with np.load(path) as f:
-                xs.append(f["x"])
-                ys.append(f["y"])
-        xs.append(self._x[:self._n])
-        ys.append(self._y[:self._n])
-        return np.concatenate(xs), np.concatenate(ys)
+                m = f["x"].size
+                x[at:at + m] = f["x"]
+                y[at:at + m] = f["y"]
+            at += m
+        x[at:] = self._x[:self._n]
+        y[at:] = self._y[:self._n]
+        return x, y
 
     def envelope(self, bins=ENVELOPE_BINS):
         """``(x, ymin, ymax)`` per bin, see :func:`envelope`."""

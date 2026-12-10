@@ -1231,6 +1231,8 @@ def _step_values(step, cirFile=None, params=None):
                 'step definition without "param"',
                 _STEP_KEY_HINT if step.get("params") else "")
 
+    _check_names([names] if isinstance(names, str) else names, "step=")
+
     # The values: also required, and missing ones used to raise a bare KeyError.
     if method in ("lin", "log"):
         missing = [k for k in ("start", "stop", "num") if step.get(k) is None]
@@ -1540,8 +1542,22 @@ def _param_items(params):
     if not params:
         return []
     if isinstance(params, dict):
-        return [(str(k), str(v)) for k, v in params.items()]
-    return [(str(n), str(v)) for n, v in params]
+        items = [(str(k), str(v)) for k, v in params.items()]
+    else:
+        items = [(str(n), str(v)) for n, v in params]
+    _check_names([n for n, _v in items], "params=")
+    return items
+
+
+def _check_names(names, where):
+    """Raise ValueError when SLiCAPlex.check_name() refuses one of the
+    parameter *names* in the dialect "ngspice"; *where* names the argument
+    (NAMES.md N.3.c)."""
+    from SLiCAP.SLiCAPlex import check_name
+    reasons = [check_name(str(n), "ngspice") for n in names]
+    reasons = [r for r in reasons if r]
+    if reasons:
+        raise ValueError("{0}: {1}".format(where, " ".join(reasons)))
 
 
 def _apply_instr_params(netlist_text, params):

@@ -40,6 +40,16 @@ _SLICAP_SIGNALS = {"doLaplace": ["laplace"], "doNumer": ["numer"],
                    "doDenom": ["denom"], "doNoise": ["onoise", "inoise"],
                    "doTime": ["time"], "doImpulse": ["impulse"],
                    "doStep": ["stepResp"]}
+# a dataset variable: the numeric arrays themselves, already on their own
+# points. SP1 = sl.makeSpectrum(...) is one, and so is a makeDataset() a
+# user assigned. Its signals keep the names they had in the time domain,
+# so a spectrum of F2.I is SP1.F2.I (2026-12-01).
+_DATASET_FUNCS = {"makeSpectrum", "runSpectrum", "makeDataset", "csv2dataset"}
+# the abscissa a dataset function gives before any run has recorded one
+_DATASET_AXIS = {"makeSpectrum": "frequency", "runSpectrum": "frequency",
+                 "makeDataset": ""}
+# a data file read with sl.csv2dataset() (CSVDATA.md): its signals, units
+# and parameters are known from the file's header, before any run
 # a filter made with sl.makeFilter(): its functions in frequency and its
 # sample responses in time; not H_s and H_z (Anton, 2026-11-25: the same
 # curve under a second name, and no sample period)
@@ -53,18 +63,24 @@ _SWEEP_NAME = {"ac": "frequency", "noise": "frequency", "tran": "time",
 SYSTEM_X = {"time": "time [s]", "tick": "master tick (integer)",
             "sample": "sample index of the domain (integer)"}
 
-NGSPICE, SYSTEM, SLICAP, FILTER, EXPRESSION = (
-    "ngspice", "system", "slicap", "filter", "expression")
+NGSPICE, SYSTEM, SLICAP, FILTER, EXPRESSION, DATASET = (
+    "ngspice", "system", "slicap", "filter", "expression", "dataset")
 #: sources that are DATA: they lie on their own points
-DATA_KINDS = (NGSPICE, SYSTEM)
+DATA_KINDS = (NGSPICE, SYSTEM, DATASET)
+#: sources a SIMULATOR produced: their signals carry the simulator's own
+#: names, which may need a Python name. A dataset is derived from one of
+#: these afterwards and names nothing of its own (2026-12-01)
+RUN_KINDS = (NGSPICE, SYSTEM)
 
 
 def result_entries(calls: list[dict]) -> list[dict]:
     """The result variables a trace can be built from: NGspice runs, SLiCAP
-    (symbolic) analyses, system runs and filters (makeFilter)."""
+    (symbolic) analyses, system runs, filters (makeFilter) and datasets
+    (makeSpectrum, makeDataset)."""
     return [c for c in calls
             if (c["func"] in _NG_FUNCS or c["func"] in _SLICAP_FUNCS
-                or c["func"] in _SYSTEM_FUNCS or c["func"] in _FILTER_FUNCS)
+                or c["func"] in _SYSTEM_FUNCS or c["func"] in _FILTER_FUNCS
+                or c["func"] in _DATASET_FUNCS)
             and c["assigned"]]
 
 
@@ -213,6 +229,8 @@ class Source:
     step_name: str | None = None
     gain: str = ""
     params: list = field(default_factory=list)
+    #: the data file of a ``csv2dataset()`` source, in csv/ (CSVDATA.md)
+    file: str = ""
 
 
 def _ngspice_axis(entry: dict) -> str:
@@ -227,6 +245,22 @@ def _ngspice_axis(entry: dict) -> str:
     return _SWEEP_NAME.get(kind, "")
 
 
+def is_dataset(entry: dict) -> bool:
+    """True for a dataset variable (sl.makeSpectrum, sl.makeDataset): the
+    numeric arrays themselves, on their own points."""
+    return entry.get("func") in _DATASET_FUNCS
+
+
+def _dataset_axis(entry: dict, section: dict) -> str:
+    """The abscissa of a dataset variable: the one the last run recorded
+    in the manifest, else the one its function always gives (a spectrum is
+    in frequency whether or not it has run)."""
+    for variable in section.get("variables", []):
+        if variable.get("name") == entry["name"] and variable.get("x_name"):
+            return str(variable["x_name"])
+    return _DATASET_AXIS.get(entry["func"], "")
+
+
 def _expression_axis(symbols) -> str:
     """The axis of an expression variable from its free symbols, or ""
     when it is not a function of s, f or t alone."""
@@ -239,12 +273,37 @@ def _expression_axis(symbols) -> str:
     return ""
 
 
-def file_sources(calls: list[dict], section: dict) -> dict:
-    """``{name: Source}`` of every result of the file, in file order, and
-    of the expression variables in s, f or t the last run recorded."""
+def _data_file_source(name: str, file: str, csv_dir: str, entry=None):
+    """The Source of the data file *file* in *csv_dir*, read from its
+    header, or None when it is not a readable data file."""
+    from pathlib import Path
+    from SLiCAP.SLiCAPtraces import data_file_info
+    path = Path(csv_dir) / file if csv_dir else Path(file)
+    try:
+        x_name, signals, _units, params = data_file_info(str(path))
+    except (OSError, ValueError):
+        return None
+    return Source(name, DATASET, entry, signals, axis=x_name,
+                  params=sorted(params), file=str(file))
+
+
+def file_sources(calls: list[dict], section: dict, csv_dir: str = "") -> dict:
+    """``{name: Source}`` of every result of the file, in file order, of
+    the expression variables in s, f or t the last run recorded, and of the
+    data files in *csv_dir* (CSVDATA.md). A data file the instruction file
+    does not read yet is offered as ``DATA_<stem>``, without an entry:
+    the dialog writes its ``csv2dataset()`` line when a trace uses it
+    (Anton, 2026-12-05)."""
     out = {}
     for entry in result_entries(calls):
         name, func = entry["name"], entry["func"]
+        if func == "csv2dataset":
+            args = entry.get("args") or []
+            file = _lit(args[0]) if args else None
+            source = (_data_file_source(name, str(file), csv_dir, entry)
+                      if isinstance(file, str) else None)
+            out[name] = source or Source(name, DATASET, entry, file=str(file or ""))
+            continue
         if func in _NG_FUNCS:
             # the axis of the run is not one of its signals: the dataset
             # keeps it as its x, unprefixed (frequency, time)
@@ -262,6 +321,13 @@ def file_sources(calls: list[dict], section: dict) -> dict:
                                domains=domains, axis="time",
                                stepped=_is_stepped(entry),
                                step_name=_step_name(entry))
+        elif func in _DATASET_FUNCS:
+            axis = _dataset_axis(entry, section)
+            out[name] = Source(name, DATASET, entry,
+                               [s for s in signal_names(entry, section)
+                                if s != axis],
+                               axis=axis, stepped=_is_stepped(entry),
+                               step_name=_step_name(entry))
         elif func in _SLICAP_FUNCS:
             axis = "time" if _SLICAP_FUNCS[func] == "t" else "frequency"
             out[name] = Source(name, SLICAP, entry, list(_SLICAP_SIGNALS[func]),
@@ -277,6 +343,33 @@ def file_sources(calls: list[dict], section: dict) -> dict:
         axis = _expression_axis(variable.get("symbols") or [])
         if axis:
             out[name] = Source(name, EXPRESSION, axis=axis)
+    if csv_dir:
+        from pathlib import Path
+        from SLiCAP.SLiCAPtraces import data_var_name
+        from .design_data_panel import find_data_csvs
+        read = {s.file for s in out.values() if s.file}
+        for path in find_data_csvs(Path(csv_dir)):
+            name = data_var_name(path.name)
+            if path.name in read or name in out:
+                continue
+            source = _data_file_source(name, path.name, csv_dir)
+            if source is not None:
+                out[name] = source
+    return out
+
+
+def data_file_statements(sources: dict, used, bound=()) -> list[str]:
+    """``NAME = sl.csv2dataset("<file>")`` for every data file among the
+    *used* source names that the instruction file does not read yet: a
+    source with a file and no entry, whose name is not in *bound*."""
+    out = []
+    for name in used:
+        source = sources.get(name)
+        if (source is not None and source.file and source.entry is None
+                and name not in bound):
+            line = "{0} = sl.csv2dataset({1})".format(name, quoted(source.file))
+            if line not in out:
+                out.append(line)
     return out
 
 

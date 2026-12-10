@@ -3,6 +3,8 @@
 """
 SLiCAP module with plot functions.
 """
+import json
+import os
 import numpy as np
 import sympy as sp
 import matplotlib._pylab_helpers as plotHelp
@@ -495,10 +497,15 @@ class figure(object):
                         Marker = axesList[i].traces[j].marker
                     else:
                         Marker = ini.default_markers[j % len(ini.default_markers)]
+                    # a marker without a colour of its own takes the colour
+                    # of its trace. Before 2026-12-05 it took the default
+                    # colour at the trace's position on the axis, so a
+                    # marker-only trace with color "r" was drawn in the
+                    # cycle colour (REPLACED, a report from a test project)
                     if axesList[i].traces[j].markerColor:
                         MarkerColor = axesList[i].traces[j].markerColor
                     else:
-                        MarkerColor = ini.default_colors[j % len(ini.default_colors)]
+                        MarkerColor = Color
                     if axesList[i].xScaleFactor in list(_SCALEFACTORS.keys()):
                         scaleX = 10**eval(_SCALEFACTORS[axesList[i].xScaleFactor])
                     else:
@@ -510,7 +517,8 @@ class figure(object):
                     xData = axesList[i].traces[j].xData/scaleX
                     yData = axesList[i].traces[j].yData/scaleY
                     reduced = (None if ax.name == 'polar'
-                               else _reduce(xData, yData, ini.plot_points))
+                               else _reduce(xData, yData, ini.plot_points,
+                                            _is_log_x(ax)))
                     if reduced is not None:
                         xDraw, yDraw = reduced
                     else:
@@ -663,6 +671,10 @@ class figure(object):
         Creates the figure, and saves it to disk. It displays the figure if
         SLiCAPplots.figure.show == True.
 
+        The curves and settings of the figure are also written to
+        ``results/<fileName>.figure.npz``, from which :func:`openFigure`
+        draws the figure again, with its cursors.
+
         Showing does NOT block: the script continues (so all instructions of
         a run execute) and the process waits once, at exit, until every open
         figure has been closed.
@@ -670,6 +682,7 @@ class figure(object):
         fig = self.make_mpl_figure()
         if fig is False:
             return False
+        _store_figure(self)
         # Save the figure
         if self.save:
             plt.savefig(ini.img_path + self.fileName + "." + self.fileType)
@@ -677,13 +690,7 @@ class figure(object):
                 plt.savefig(ini.img_path + self.fileName + ".pdf")
         if self.show:
             if self.cursors:
-                for mpl_ax in fig.axes:
-                    if mpl_ax.name == 'polar':
-                        enable_polar_cursor(mpl_ax)
-                    elif getattr(mpl_ax, '_slicap_point_snap', False):
-                        enable_pz_cursor(mpl_ax)
-                    else:
-                        enable_ab_cursors(mpl_ax)
+                _attach_cursors(fig)
             _show_nonblocking()
         self.updateTracedict()
         if not self.show:
@@ -691,6 +698,205 @@ class figure(object):
         return
 
 _atexit_show_registered = False
+
+
+def _attach_cursors(mpl_fig):
+    """Attach to every axis of the matplotlib figure *mpl_fig* the cursor
+    that fits it: polar, point-snap or A/B."""
+    for mpl_ax in mpl_fig.axes:
+        if mpl_ax.name == 'polar':
+            enable_polar_cursor(mpl_ax)
+        elif getattr(mpl_ax, '_slicap_point_snap', False):
+            enable_pz_cursor(mpl_ax)
+        else:
+            enable_ab_cursors(mpl_ax)
+
+
+# ── stored figures: draw a figure again after the run has ended ───────────
+# One file per figure, results/<fileName>.figure.npz: the numbers of the
+# curves as numpy arrays, and the settings of the figure, its axes and its
+# traces as one JSON text (Anton, 2026-12-08: a figure opened from the Design
+# data pane must offer cursors). It is read with allow_pickle=False.
+# STORING THE FIGURE OBJECT AS A PICKLE was REJECTED: such a file may not
+# open after an update of Python, matplotlib or SLiCAP.
+
+_FIGURE_SUFFIX = ".figure.npz"
+
+_FIGURE_SETTINGS = ["fileName", "fileType", "axisWidth", "axisHeight",
+                    "title", "cursors"]
+
+
+def _plain(value):
+    """*value* as JSON can write it, for numpy and sympy numbers."""
+    if isinstance(value, np.generic):
+        return value.item()
+    if isinstance(value, np.ndarray):
+        return value.tolist()
+    if isinstance(value, sp.Basic) and value.is_number:
+        return float(value)
+    return str(value)
+
+
+def _numbers(data):
+    """Trace data as an array that is stored without pickle."""
+    array = np.asarray(data)
+    if array.dtype != object:
+        return array
+    try:
+        return array.astype(float)
+    except (TypeError, ValueError):
+        return array.astype(complex)
+
+
+def _grid_axes(fig):
+    """The axis objects of the figure, each once, left to right and top to
+    bottom."""
+    found = []
+    for row in fig.axes:
+        for cell in row:
+            if isinstance(cell, axis) and not any(cell is a for a in found):
+                found.append(cell)
+    return found
+
+
+def _share_setting(share, axes):
+    """A shareX/shareY value for the file: explicit groups of axis objects
+    become groups of axis numbers."""
+    if not isinstance(share, (list, tuple)):
+        return share
+    groups = []
+    for members in share:
+        groups.append([i for i, ax in enumerate(axes)
+                       if any(ax is m for m in members)])
+    return groups
+
+
+def _figure_content(fig):
+    """The settings (a dictionary) and the arrays of figure *fig*."""
+    axes = _grid_axes(fig)
+    arrays = {}
+    settings = {name: getattr(fig, name) for name in _FIGURE_SETTINGS}
+    settings["shareX"] = _share_setting(fig.shareX, axes)
+    settings["shareY"] = _share_setting(fig.shareY, axes)
+    settings["grid"] = []
+    for row in fig.axes:
+        numbers = []
+        for cell in row:
+            number = -1                                   # an empty cell
+            for i, ax in enumerate(axes):
+                if cell is ax:
+                    number = i
+            numbers.append(number)
+        settings["grid"].append(numbers)
+    settings["axes"] = []
+    for i, ax in enumerate(axes):
+        axis_settings = dict(vars(ax))
+        del axis_settings["traces"]
+        axis_settings["traces"] = []
+        for j, trc in enumerate(ax.traces):
+            key = "a{0}t{1}".format(i, j)
+            trace_settings = dict(vars(trc))
+            arrays[key + "x"] = _numbers(trace_settings.pop("xData"))
+            arrays[key + "y"] = _numbers(trace_settings.pop("yData"))
+            # the frequency of every point of a polar contour
+            param = trace_settings.pop("polarParam", None)
+            if param is not None:
+                name, units, values = param
+                trace_settings["polarName"] = [name, units]
+                arrays[key + "p"] = _numbers(values)
+            axis_settings["traces"].append(trace_settings)
+        settings["axes"].append(axis_settings)
+    return settings, arrays
+
+
+def _store_figure(fig):
+    """Write ``results/<fileName>.figure.npz``. A figure that cannot be
+    stored does not stop the run; no older file is left behind."""
+    path = os.path.join(ini.results_path, fig.fileName + _FIGURE_SUFFIX)
+    # a normal file, unlike one of tempfile.mkstemp (owner access only)
+    temporary = "{0}.{1}.tmp".format(path, os.getpid())
+    try:
+        settings, arrays = _figure_content(fig)
+        text = json.dumps(settings, default=_plain)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(temporary, "wb") as f:
+            np.savez(f, settings=np.array(text), **arrays)
+        os.replace(temporary, path)           # complete file or no file
+    except (OSError, TypeError, ValueError) as error:
+        print("Warning: figure '{0}' not stored for reopening: {1}".format(
+            fig.fileName, error))
+        for leftover in (temporary, path):
+            if os.path.isfile(leftover):
+                os.remove(leftover)
+
+
+def _load_figure(path):
+    """The figure object stored in *path*."""
+    with np.load(path, allow_pickle=False) as data:
+        settings = json.loads(str(data["settings"]))
+        axes = []
+        for i, axis_settings in enumerate(settings["axes"]):
+            ax = axis(axis_settings["title"])
+            traces = axis_settings.pop("traces")
+            vars(ax).update(axis_settings)
+            for j, trace_settings in enumerate(traces):
+                key = "a{0}t{1}".format(i, j)
+                trc = trace([data[key + "x"], data[key + "y"]])
+                names = trace_settings.pop("polarName", None)
+                vars(trc).update(trace_settings)
+                if names is not None:
+                    trc.polarParam = (names[0], names[1], data[key + "p"])
+                ax.traces.append(trc)
+            axes.append(ax)
+    fig = figure(settings["fileName"])
+    for name in _FIGURE_SETTINGS:
+        setattr(fig, name, settings[name])
+    for name in ("shareX", "shareY"):
+        share = settings[name]
+        if isinstance(share, list):
+            share = [[axes[i] for i in members] for members in share]
+        setattr(fig, name, share)
+    fig.axes = [[axes[i] if i >= 0 else "" for i in row]
+                for row in settings["grid"]]
+    return fig
+
+
+def openFigure(fileName):
+    """
+    Shows a figure of an earlier run, with its cursors, without running the
+    analysis again.
+
+    Every figure that SLiCAP plots is stored in
+    ``results/<fileName>.figure.npz``. The figure is drawn from that file
+    with the plot settings of the project. No image files are written. As
+    with ``show=True``, the script continues and waits at its end until the
+    window has been closed.
+
+    :param fileName: file name of the figure, as given to
+                     :func:`makeFigure`.
+    :type fileName: str
+
+    :return: the figure object, or None when no stored figure exists.
+    :rtype: SLiCAPplots.figure, NoneType
+
+    :Example:
+
+    >>> sl.openFigure("bode")
+    """
+    path = os.path.join(ini.results_path, fileName + _FIGURE_SUFFIX)
+    if not os.path.isfile(path):
+        print("Error: no stored figure '{0}'; run the file that makes it."
+              .format(fileName))
+        return None
+    fig = _load_figure(path)
+    mpl_fig = fig.make_mpl_figure()
+    if mpl_fig is False:
+        return None
+    fig.updateTracedict()
+    if fig.cursors:
+        _attach_cursors(mpl_fig)
+    _show_nonblocking()
+    return fig
 
 
 # ── large traces: min/max reduction that follows the zoom ─────────────────
@@ -706,11 +912,24 @@ _atexit_show_registered = False
 # holds the reduced full-range line. Only a trace whose x is monotonic (a
 # time or frequency sweep) is reduced; a parametric curve is drawn as it is.
 # Asked by Anton (2026-11-20) for traces of 2.5 million points.
+#
+# The bins are equal in the coordinate the AXIS draws. On a linear axis that
+# is the sample index, since the samples are equally spaced. On a log x axis
+# the bins are equal in log10(x). Bins equal in x put a spectrum of a million
+# points, 50 Hz apart, on a log axis with the first 12 kHz in ONE bin: the
+# decades below 1 kHz had no points and the spectrum seemed to start above
+# 1 kHz (Anton, 2026-12-10). Samples with x <= 0 cannot be drawn on a log
+# axis and are left out of the reduction.
 
-def _reduce(x, y, bins):
+def _is_log_x(axes):
+    """True when the x axis of *axes* is logarithmic."""
+    return axes.get_xscale() == "log"
+
+
+def _reduce(x, y, bins, log=False):
     """``(x, y)`` reduced for the full range, or None when the trace is
     small, not monotonic in x, not one series (x and y 1-D), or the
-    reduction is off (bins <= 0)."""
+    reduction is off (bins <= 0). *log* is True for a log x axis."""
     n = len(x)
     if bins <= 0 or n <= 2 * bins or len(y) != n:
         return None
@@ -727,15 +946,50 @@ def _reduce(x, y, bins):
         return None
     if not np.all(np.diff(xa) >= 0):
         return None
-    return _minmax(xa, np.asarray(y), 0, n, bins)
+    return _minmax(xa, np.asarray(y), 0, n, bins, log)
 
 
-def _minmax(x, y, lo, hi, bins):
+def _minmax_log(x, y, lo, hi, bins):
+    """As :func:`_minmax` for a log x axis: the bins are equal in log10(x),
+    from the first sample with x > 0 to the last of the range. A bin that
+    holds no sample draws nothing, so the decades where the samples are
+    sparse keep every sample and the decades where they are dense are
+    reduced. Returns None when the range holds no positive span, and the
+    caller then uses the bins of the sample index."""
+    first = lo + int(np.searchsorted(x[lo:hi], 0.0, side="right"))
+    if hi - first < 2 or not x[hi - 1] > x[first]:
+        return None
+    left = [lo - 1] if lo > 0 and first == lo and x[lo - 1] > 0 else []
+    right = [hi] if hi < len(x) else []
+    if hi - first <= 2 * bins:
+        pick = np.arange(first, hi)
+    else:
+        edges = np.logspace(np.log10(x[first]), np.log10(x[hi - 1]), bins + 1)
+        cut = np.searchsorted(x, edges, side="left")
+        cut[0], cut[-1] = first, hi
+        cut = np.clip(cut, first, hi)
+        picks = []
+        for a, b in zip(cut[:-1], cut[1:]):
+            if b - a == 1:
+                picks.append(a)
+            elif b > a:
+                seg = y[a:b]
+                i = a + int(seg.argmin())
+                j = a + int(seg.argmax())
+                picks.extend((i, j) if i < j else (j, i))
+        pick = np.asarray(picks, dtype=int)
+    pick = np.concatenate([np.asarray(left, dtype=int), pick,
+                           np.asarray(right, dtype=int)])
+    return x[pick], y[pick]
+
+
+def _minmax(x, y, lo, hi, bins, log=False):
     """The samples ``lo <= i < hi`` of the monotonic *x* with *y* as at most
     ``2 * bins + 2`` points: per bin its minimum and maximum in index
     order, plus the sample before *lo* and the one at *hi* so the line
     runs past both edges of the view. Raw samples when the range holds
-    no more than ``2 * bins``."""
+    no more than ``2 * bins``. *log* is True for a log x axis: the bins
+    are then equal in log10(x), see :func:`_minmax_log`."""
     n = hi - lo
     if n <= 0:
         lo, hi = max(lo - 1, 0), min(hi + 1, len(x))
@@ -743,6 +997,10 @@ def _minmax(x, y, lo, hi, bins):
     if n <= 2 * bins:
         lo2, hi2 = max(lo - 1, 0), min(hi + 1, len(x))
         return x[lo2:hi2], y[lo2:hi2]
+    if log:
+        reduced = _minmax_log(x, y, lo, hi, bins)
+        if reduced is not None:
+            return reduced
     # The full bins are a reshaped VIEW of y: no index array, no copy.
     # An index array of every sample of the range, padded to whole bins,
     # was REPLACED on 2026-11-22. The copy of y through it made a zoom or
@@ -786,8 +1044,9 @@ def _follow_zoom(line, x, y):
     y = np.asarray(y)
     line._slicap_full = (x, y)
     ax = line.axes
-    # the samples and the bins of what the line draws now
-    drawn = [(0, len(x), ini.plot_points)]
+    # the samples and the bins of what the line draws now, and whether its
+    # x axis was logarithmic: the bins follow the scale of the axis
+    drawn = [(0, len(x), ini.plot_points, _is_log_x(ax))]
 
     def _update(axes):
         lo_x, hi_x = axes.get_xlim()
@@ -795,7 +1054,7 @@ def _follow_zoom(line, x, y):
             lo_x, hi_x = hi_x, lo_x
         lo = int(np.searchsorted(x, lo_x, side="left"))
         hi = int(np.searchsorted(x, hi_x, side="right"))
-        view = (lo, hi, ini.plot_points)
+        view = (lo, hi, ini.plot_points, _is_log_x(axes))
         # xlim_changed fires whenever the limits are SET, also to the same
         # values: the autoscale after every added line does that. Reducing
         # again at every event was REPLACED on 2026-11-22: an axis of n
@@ -803,7 +1062,7 @@ def _follow_zoom(line, x, y):
         if view == drawn[0]:
             return
         drawn[0] = view
-        xs, ys = _minmax(x, y, lo, hi, ini.plot_points)
+        xs, ys = _minmax(x, y, lo, hi, ini.plot_points, view[3])
         line.set_data(xs, ys)
 
     ax.callbacks.connect('xlim_changed', _update)
@@ -1130,6 +1389,33 @@ def enable_ab_cursors(ax, readout_fn=None):
                 for set_cur, _set_ch in _mpl_fig._slicap_cursor_switches:
                     set_cur(True)
                 return
+            # The A/B cursors and the toolbar's pan and zoom all own the
+            # LEFT button, so they are ONE group of mutually exclusive
+            # tools (Anton, 2026-12-01: "Cursors don't work, crosshair
+            # does", with the zoom tool selected). _on_press ignores a
+            # click while a navigation mode is on, so turning the cursors
+            # on must let go of that mode, and picking pan or zoom must
+            # let go of the cursors. The crosshair reads motion only and
+            # stays independent of the group.
+            # The navigation actions are the toolbar's own CHECKABLE ones,
+            # collected BEFORE ours are added. Finding them by their text
+            # or through toolbar._actions was REJECTED the same day: the
+            # first is a label, the second is private to matplotlib.
+            _nav_actions = [a for a in toolbar.actions() if a.isCheckable()]
+
+            def _release_nav_mode():
+                """Let go of the toolbar's pan or zoom. Each of these
+                methods toggles its own mode, so calling the one that is
+                on turns it off."""
+                try:
+                    mode = str(toolbar.mode)
+                    if mode.startswith('zoom'):
+                        toolbar.zoom()
+                    elif mode.startswith('pan'):
+                        toolbar.pan()
+                except Exception:
+                    pass
+
             # Use the same Qt binding that matplotlib itself uses.
             # PyQt6 moved QAction from QtWidgets to QtGui.
             from matplotlib.backends.qt_compat import QtWidgets, QtGui
@@ -1145,8 +1431,10 @@ def enable_ab_cursors(ax, readout_fn=None):
             _act_ch.setToolTip('Crosshair — follows mouse, shows values on all traces')
 
             def _on_cursor_toggle(checked):
-                if checked and _act_ch.isChecked():
-                    _act_ch.setChecked(False)
+                if checked:
+                    if _act_ch.isChecked():
+                        _act_ch.setChecked(False)
+                    _release_nav_mode()
                 for set_cur, _set_ch in _mpl_fig._slicap_cursor_switches:
                     set_cur(checked)
 
@@ -1156,8 +1444,15 @@ def enable_ab_cursors(ax, readout_fn=None):
                 for _set_cur, set_ch in _mpl_fig._slicap_cursor_switches:
                     set_ch(checked)
 
+            def _on_nav_toggled(checked):
+                """Pan or zoom took the left button: the cursors let go."""
+                if checked and _act_cur.isChecked():
+                    _act_cur.setChecked(False)
+
             _act_cur.toggled.connect(_on_cursor_toggle)
             _act_ch.toggled.connect(_on_ch_toggle)
+            for _nav in _nav_actions:
+                _nav.toggled.connect(_on_nav_toggled)
             toolbar.addSeparator()
             toolbar.addAction(_act_cur)
             toolbar.addAction(_act_ch)
@@ -3367,6 +3662,11 @@ def csv2traces(csvFile):
 
     The traces will be named  with their y label.
 
+    A data file, whose first cell is ``SLiCAP dataset`` (see
+    :func:`SLiCAPtraces.csv2dataset`), is read by csv2dataset() and gives
+    one trace per signal against its abscissa. A specification file is
+    refused.
+
     :param csvFile: name of the csv file (in the ini.csv_path directory)
     :type csvFile: str
 
@@ -3377,6 +3677,15 @@ def csv2traces(csvFile):
 
     :rtype: dict
     """
+    from SLiCAP.SLiCAPtraces import (is_data_file, is_spec_file, csv2dataset,
+                                     make_traces)
+    path = ini.csv_path + csvFile
+    if is_data_file(path):
+        return make_traces(csv2dataset(csvFile))
+    if is_spec_file(path):
+        print("Error: {0} is a specification file, not trace data; read it "
+              "with csv2specs().".format(path))
+        return {}
     try:
         f = open(ini.csv_path + csvFile)
         lines = f.readlines()

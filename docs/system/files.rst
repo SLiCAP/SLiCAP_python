@@ -69,6 +69,97 @@ writes:
 - ``<signal>.chunkNNN.npz``: the parts of a stored signal longer than 10
   million samples. The run keeps the last part in memory and writes the
   earlier parts to these files.
+- ``time.chunkNNN.npz``: the same for the physical time of the samples. The
+  run records the time only at the master ticks where a stored signal has a
+  sample.
+
+The run length
+==============
+
+``t_end`` and ``ticks`` of ``runSystem`` take a number, or a text: a number
+in SLiCAP notation or an expression in the parameters of the run. The
+parameters are those of the sheet's parameter table with ``params=`` of the
+run on top. A stepped run evaluates the text once per step value::
+
+    R1 = sl.runSystem("sweep", t_end="T_run", store=["out"])
+
+The run dialog accepts the same text in its run-length field.
+
+Stepping several parameters
+===========================
+
+``step=`` of ``runSystem`` takes the step dictionary of the NGspice
+instructions. The methods ``lin``, ``log`` and ``list`` step one parameter.
+The method ``array`` steps several parameters at once. It takes one list of
+values per run, in the order of ``params``::
+
+    R1 = sl.runSystem("sweep", t_end="T_run", store=["out"],
+                      step={"method": "array", "params": ["r", "D_s"],
+                            "values": [[1, 1], [2, 1], [1, -1], [2, -1]]})
+
+This run has four runs. The label of a trace of one run carries the run
+number, because there is no single step value to show. The dataset of the
+run holds the values of every stepped parameter per run, so an expression
+can use them. A goal function that reduces each run to one value then
+needs an x expression, such as ``"x": "D_s*r"``. All runs together give
+one trace.
+
+Averages of a noise run
+=======================
+
+``sl.runSpectrum()`` runs a system several times and gives the mean
+spectral density of the runs::
+
+    SP1 = sl.runSpectrum("pll", ["out"], t_end="T_run", averages=16,
+                         start="1m")
+    TR1 = SP1.record.traces
+
+The sequence of every noise source is another one in each run. The runs are
+the sample functions of which a spectral density is the mean. Each run is
+transformed as ``sl.makeSpectrum()`` does it, and its squared density is
+added to a running sum. The result is a frequency-domain dataset, as
+``sl.makeSpectrum()`` gives it. Its bin width is one over the length of one
+run. The scatter of the floor drops by one over the square root of the
+number of averages.
+
+Only the first run is kept. ``SP1.record`` is its result, as
+``sl.runSystem()`` returns it, and ``results/<stem>.signals.npz`` holds its
+signals. Use it to check that the settling lies before ``start``. The first
+run has the noise sequences of a single run.
+
+``store=`` names signals to keep in that record without transforming them.
+``density="amplitude"`` gives the amplitude density. An amplitude spectrum,
+which is complex, has no average over runs. The transformed signals lie in
+one clock domain.
+
+``step=`` gives one averaged spectrum per step value, with the same noise
+sequences at every value. The record holds the first run of every value.
+
+The instruction takes as long as all its runs together. Its memory does not
+grow with the number of averages. A run whose records would need more than
+half of the available memory is refused before it starts. Then take a
+shorter run, fewer stored signals or fewer step values. Closing the plot
+windows that show data of previous runs frees memory too.
+
+In the GUI the instruction is :menuselection:`Instruction --> Create / edit
+averaged spectrum`.
+
+The parameters in the traces
+============================
+
+The dataset of a run, ``R1.dataset()``, carries the parameter values of the
+run, so the expressions of ``sl.make_traces`` can use them::
+
+    T1 = sl.make_traces(R1.dataset("CN1"), [{"y": "out", "x": "f_dev - f_p"}])
+
+A parameter with the same value in every run of a stepped run is one value.
+A parameter whose value differs between the runs, the stepped one and every
+parameter computed from it, has one value per run. A signal of the same name
+wins over a parameter.
+
+``sl.makeDataset(..., params=...)`` makes its parameter definitions usable
+in the same way, and a filter made by ``sl.makeFilter()`` gives its
+parameter values and its ``Ts`` as ``NAME.key``, for example ``FLT1.f_c``.
 
 A stepped run (``runSystem(..., step=...)``) writes the state of each run
 under the stem ``<stem>_s0``, ``<stem>_s1``, and so on. The signals of all

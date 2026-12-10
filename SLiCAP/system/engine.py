@@ -43,6 +43,7 @@ import numpy as np
 from .program import Program
 from .record import Record, DEPTH_LIMIT
 from .schedule import Schedule
+from .net import resolve as resolve_nets
 
 STOP_CHECK = 10_000
 
@@ -67,13 +68,15 @@ class RunResult:
     ``reason``   why the mode is "python", or ""
     ``compile_seconds`` time of the compilation, 0 in python mode
     ``program``  the source of the tick program
+    ``clock_errors`` ``{domain: (ticks, largest |e|/T)}`` of the domains
+                 whose timing error left the bound |e| < T/2 of Specs
+                 18.3; empty when none did (Specs 18.3.1)
     """
 
     def __init__(self):
-        self.time = None          # (ticks, seconds) of every tick of a driven clock
+        self.time = None          # (ticks, seconds) of the stored ticks of a driven clock
         self.end_time = 0.0       # physical time after the last tick
         self.traces = {}
-        self.records = {}
         self.ticks = 0
         self.tick = 0
         self.stopped = False
@@ -84,6 +87,7 @@ class RunResult:
         self.reason = ""
         self.compile_seconds = 0.0
         self.program = ""
+        self.clock_errors = {}
 
     def __repr__(self):
         return ("RunResult(ticks=%d, mode=%s, stopped=%s, ended=%s, traces=%s)"
@@ -164,6 +168,7 @@ def run(system, ticks, results=None, stem="system", start=0,
     :rtype: RunResult
     """
     sched = Schedule(system)
+    resolve_nets(system, sched.global_order)
     hp = sched.hyperperiod
     result = RunResult()
     clocks = system.clocks
@@ -180,6 +185,7 @@ def run(system, ticks, results=None, stem="system", start=0,
         result.tick = start
         return result
     for fn in sched.order + sched.pacing:
+        fn.realization = system.realization
         fn.prepare(sched.firings(fn, ticks - start))
 
     if start == 0:
@@ -195,12 +201,17 @@ def run(system, ticks, results=None, stem="system", start=0,
     block = program.build(use_jit)
     result.mode = "jit" if use_jit else "python"
 
-    # -- stored signals: records, block buffers and firing masks
+    # -- stored signals: records, block buffers and firing masks. The key
+    # of a trace is the net's: the name the user gave it, or the driving
+    # output (Specs 18.12.1)
+    def key_of(fn, out):
+        return system.net(fn, out).key
+
     records, buffers, masks = {}, [], []
     n_block = max(1, int(stop_check))
     per_block = -(-n_block // hp) + 1          # hyperperiods per block, rounded up
     for fn, out in program.stored:
-        name = "%s.%s" % (fn.name, out)
+        name = key_of(fn, out)
         count = sched.firings(fn, ticks - start)
         records[name] = Record(name, count, fn.dtype(out), results, depth)
         mask = np.array([fn in outs for outs, _ in sched.ticks])
@@ -211,27 +222,44 @@ def run(system, ticks, results=None, stem="system", start=0,
     held = program.held_values()
     paced = [(fn, out) for fn, out in system.stored if fn in sched.pacing]
     for fn, out in paced:
-        name = "%s.%s" % (fn.name, out)
+        name = key_of(fn, out)
         records[name] = Record(name, sched.firings(fn, ticks - start),
                                fn.dtype(out), results, depth)
 
     # physical time (Specs 15.2): the clock array the program reads and
     # writes, [time at the start of the next tick, duration of the last
-    # tick, nominal master tick, t_end]; with a driven clock the time of
-    # every tick is recorded and the run may stop by time
+    # tick, nominal master tick, t_end]; with a driven clock the time is
+    # recorded at the ticks of the stored samples (Specs 21.4) and the run
+    # may stop by time
     Ts = clocks.master_tick
     driven = system.clock_source is not None
     tm0 = float(system.start_time) if (driven and start) else start * Ts
     clk = np.array([tm0, Ts, Ts, np.inf if t_end is None else float(t_end)])
     tbuf = np.zeros(max(1, int(stop_check)))
-    time_rec = (Record("time", ticks - start, np.float64, results, depth)
-                if driven else None)
+    # the counts of the timing-error bound, one pair per domain with an
+    # error signal (Specs 18.3.1). The program owns the layout
+    terr = program.error_array()
+    # the master ticks of a hyperperiod at which a stored signal of the
+    # tick program has a sample; a stored pacing signal adds its own ticks.
+    # The time of EVERY tick was recorded until 2026-12-05 and was REPLACED
+    # (Anton: "we only need to store samples required"): a run of 3.7e8
+    # ticks wrote 5.4 GB of time for two stored signals
+    sampled = np.zeros(hp, dtype=bool)
+    for mask in masks:
+        sampled |= mask
+    time_rec = None
+    if driven and (masks or paced):
+        n_time = sum(int(sampled[r]) * ((ticks - 1 - r) // hp - (start - 1 - r) // hp)
+                     for r in range(hp))
+        n_time += sum(sched.firings(fn, ticks - start) for fn, _out in paced)
+        time_rec = Record("time", max(n_time, 1), np.float64, results, depth)
 
     def pace(t, fire):
         """The pacing functions at master tick *t*: inputs from the held
         signals, ``output()``; with *fire* also ``update()`` and the
         recording. Before the first block *fire* is False: the outputs
         exist, the domain has not fired."""
+        stamp = False                      # a stored pacing sample at t
         for fn in sched.pacing:
             if fire and (fn.domain is None or not clocks.fires(fn.domain, t)):
                 continue                   # "once": the pass before the first block
@@ -246,12 +274,23 @@ def run(system, ticks, results=None, stem="system", start=0,
                 continue
             for out in fn.outputs:
                 if (fn, out) in paced:
-                    rec = records["%s.%s" % (fn.name, out)]
+                    rec = records[key_of(fn, out)]
                     rec.extend(np.array([t], dtype=np.int64),
                                np.array([getattr(fn, out)], dtype=fn.dtype(out)))
+                    stamp = True
             fn.update()
+        # the time of the tick, once; a tick of the tick program's stored
+        # samples gets it from flush()
+        if stamp and time_rec is not None and not sampled[t % hp]:
+            time_rec.append(t, float(clk[0]))
 
     pace(start, False)
+    if start == 0:
+        # the state at the start of a run (Specs 20.5): after the pacing
+        # pass, which loads the coefficients of a filter with an updater
+        for fn in system.functions:
+            if fn.kind == "clocked":
+                fn.start()
     prog = np.array([start], dtype=np.int64)
     args = []
     k = 0
@@ -266,11 +305,12 @@ def run(system, ticks, results=None, stem="system", start=0,
     def flush(t_from, t_to):
         base = np.arange(t_from, t_to)
         if time_rec is not None and t_to > t_from:
-            time_rec.extend(base, tbuf[:t_to - t_from])
+            keep = sampled[base % hp]
+            time_rec.extend(base[keep], tbuf[:t_to - t_from][keep])
         for j, (fn, out) in enumerate(program.stored):
             n = int(cnt[j])
             xs = base[masks[j][base % hp]][:n]        # master ticks, exact
-            rec = records["%s.%s" % (fn.name, out)]
+            rec = records[key_of(fn, out)]
             rec.extend(xs, buffers[j][:n])
             cnt[j] = 0
 
@@ -278,8 +318,12 @@ def run(system, ticks, results=None, stem="system", start=0,
                  if results is not None else None)
     if use_jit:
         # a call with no ticks compiles the program for these types
-        block(0, start, prog, clk, held, cnt, program.pattern_of_tick, tbuf, *args)
-        result.compile_seconds = time.time() - t0
+        block(0, start, prog, clk, held, cnt, program.pattern_of_tick,
+              tbuf, terr, *args)
+        # a program that was compiled before costs no compilation: the
+        # report counts the runs that compiled (Program.build)
+        if program.compiled_now:
+            result.compile_seconds = time.time() - t0
     t = start
     t_loop = time.time()
     next_pace = clocks.next_pacing(t)
@@ -292,7 +336,8 @@ def run(system, ticks, results=None, stem="system", start=0,
             if next_pace is not None:
                 n = min(n, next_pace - t)
             try:
-                block(n, t, prog, clk, held, cnt, program.pattern_of_tick, tbuf, *args)
+                block(n, t, prog, clk, held, cnt, program.pattern_of_tick,
+                      tbuf, terr, *args)
             finally:
                 t_new = int(prog[0])
                 flush(t, t_new)
@@ -313,12 +358,11 @@ def run(system, ticks, results=None, stem="system", start=0,
     system.start_time = result.end_time
     program.set_outputs(held)
 
+    result.clock_errors = program.error_counts(terr)
     for name, rec in records.items():
         result.traces[name] = rec.values()
-        result.records[name] = rec
     if time_rec is not None:
         result.time = time_rec.values()          # (ticks, seconds) of every tick
-        result.records["time"] = time_rec
     if results is not None and state_file:
         result.state_file = save_state(system, t, results, stem, result.end_time)
     return result

@@ -84,6 +84,8 @@ class SymbolMeta:
     description:   str = ""
     info:          str = ""
     show_pinnames: bool = False
+    pinnames:      str = ""     # the pins whose names are drawn, empty for all
+                                # (symbol_library.parse_show_pinnames)
 
     @classmethod
     def from_g(cls, g) -> "SymbolMeta":
@@ -97,14 +99,15 @@ class SymbolMeta:
             f = [p.strip() for p in entry.split("|")]
             if len(f) == 4 and f[0]:
                 params.append([f[0], f[1], f[2] == "1", f[3] == "1"])
+        from .symbol_library import parse_show_pinnames
+        _draw, _only = parse_show_pinnames(g.get("data-show-pinnames", ""))
         return cls(name=g.get("id", "NEW"),
                    prefix=g.get("data-prefix", "X") or "X",
                    model=model.strip(), model_show=show, params=params,
                    refs=(g.get("data-refs", "") or "").split(),
                    description=g.get("data-description", "") or "",
                    info=g.get("data-info", "") or "",
-                   show_pinnames=(g.get("data-show-pinnames", "").strip().lower()
-                                  in ("true", "1", "yes")))
+                   show_pinnames=_draw, pinnames=" ".join(_only or ()))
 
     def attributes(self, node_names: list[str]) -> dict:
         a = {"id": self.name, "data-prefix": self.prefix,
@@ -119,7 +122,7 @@ class SymbolMeta:
         if self.info:
             a["data-info"] = self.info
         if self.show_pinnames:
-            a["data-show-pinnames"] = "true"
+            a["data-show-pinnames"] = self.pinnames or "true"
         return a
 
 
@@ -835,6 +838,9 @@ class SymbolPropertiesDialog(QDialog):
         self._info = QLineEdit(meta.info); fix_chars(self._info, 40)
         f.addRow("Info link:", self._info)
         self._pinnames = QCheckBox("draw the pin names on the schematic"); self._pinnames.setChecked(meta.show_pinnames)
+        # the pins the symbol names, kept as the file has them: the box
+        # offers all or none (symbol_library.parse_show_pinnames)
+        self._pinnames_list = meta.pinnames
         f.addRow("", self._pinnames)
         lay.addWidget(box)
 
@@ -883,4 +889,5 @@ class SymbolPropertiesDialog(QDialog):
                           model=self._model.text().strip(), model_show=self._model_show.isChecked(),
                           params=params, refs=self._refs.text().split(),
                           description=self._descr.text().strip(), info=self._info.text().strip(),
-                          show_pinnames=self._pinnames.isChecked())
+                          show_pinnames=self._pinnames.isChecked(),
+                          pinnames=self._pinnames_list)

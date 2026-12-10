@@ -1748,7 +1748,8 @@ class CanvasPanel(QWidget):
             show=existing.show_on_schematic if existing else True,
             edit_mode=existing is not None,
             style=self._style, parent=self,
-            latex_scale=existing.latex_scale if existing else None)
+            latex_scale=existing.latex_scale if existing else None,
+            dialect=self._sch_type)
         if not dlg.exec():
             return
         if existing is not None:
@@ -2707,6 +2708,12 @@ class MainWindow(QMainWindow):
         act = QAction("Create / Edit &specifications…", self)
         act.triggered.connect(self._on_edit_specifications)
         instr_menu.addAction(act)
+        act = QAction("Import &data file…", self)
+        act.setToolTip("Add  NAME = sl.csv2dataset(\"<file>\")  to the "
+                       "instruction file: the data a project script wrote "
+                       "to csv/ with sl.dataset2csv()")
+        act.triggered.connect(self._on_import_data_file)
+        instr_menu.addAction(act)
         act = QAction("&Update schematic images…", self)
         act.setToolTip("Add  sl.updateImages(\"<drawing>\")  lines to the "
                        "instruction file: re-exports the chosen drawings "
@@ -3475,6 +3482,22 @@ class MainWindow(QMainWindow):
                 self.statusBar().showMessage(
                     "The instruction file already updates these images.")
 
+    def _on_import_data_file(self):
+        """Instruction -> Import data file... (CSVDATA.md D.3): one
+        ``NAME = sl.csv2dataset("<file>")`` line for a data file of csv/."""
+        if self._instr_editor is None:
+            return
+        import SLiCAP.SLiCAPconfigure as ini
+        from .data_file_dialog import DataFileDialog
+        dlg = DataFileDialog(ini.csv_path, instr_text=self._instr_editor.text(),
+                             parent=self)
+        if dlg.exec():
+            snippet = dlg.generated_snippet()
+            if snippet:
+                self._instr_editor.insert_snippet(snippet)
+                self.statusBar().showMessage(
+                    "Data file added to the instruction file.")
+
     def _on_edit_specifications(self):
         """Instruction → Create / Edit specifications… A pure CSV editor
         (SLNG.md 2026-07-15): writes csv/<name>.csv, emits nothing into the
@@ -3605,8 +3628,8 @@ class MainWindow(QMainWindow):
             schematic_project=(active._doc_props.project
                                if active is not None else ""))
         main_path = instr_file.write_main_py(proj_root, project_name, p.stem)
-        self._last_instr_source = f"{p.stem}.py"
         import time
+        self._run_since = time.time()      # sections written from here on
         self._run_start = time.monotonic()
         self._log_panel.show()
         self.statusBar().showMessage("Running instructions…")
@@ -3619,11 +3642,11 @@ class MainWindow(QMainWindow):
         self._instr_runner.stop()
 
     def _on_manifest_updated(self):
-        """The manifest changed while a run is active: the running script's
-        section is now available (session semantics — only GUI runs count)."""
+        """The manifest changed while a run is active: the sections of the
+        run are now available (session semantics — only GUI runs count)."""
         if (self._instr_runner.is_running()
-                and getattr(self, "_last_instr_source", None)):
-            self._design_panel.mark_run(self._last_instr_source)
+                and getattr(self, "_run_since", None)):
+            self._design_panel.mark_run(self._run_since)
         # The manifest is written when the SCRIPT finishes; the process may
         # stay alive while show=True figures are open. The op raw exists by
         # now too — refresh the bias annotations here as well, so they do
@@ -3667,11 +3690,11 @@ class MainWindow(QMainWindow):
         self._act_stop.setEnabled(False)
         self.statusBar().showMessage("Instructions complete" if rc == 0 else f"Instructions failed (exit {rc})")
         # The run (also a failed one) may have rewritten the manifest; the
-        # just-run script's variables are now actually available. Content
+        # run's variables are now actually available. Content
         # only — the panel's visibility belongs to the user (View menu).
         if (getattr(self, "_design_panel", None) is not None
-                and getattr(self, "_last_instr_source", None)):
-            self._design_panel.mark_run(self._last_instr_source)
+                and getattr(self, "_run_since", None)):
+            self._design_panel.mark_run(self._run_since)
         # Bias back-annotation: an op instruction may have refreshed
         # <cir>_op.raw — reload each NGspice panel's operating-point values
         # (fallback; the manifest watcher normally did this already while

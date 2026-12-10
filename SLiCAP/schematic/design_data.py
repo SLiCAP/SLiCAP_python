@@ -2,17 +2,20 @@
 
 The instruction runner writes ``results/design_data.json`` after every run:
 the generated ``main.py`` imports the instruction file as a module and then
-calls :func:`write_manifest` on the module's namespace. The Design data
-panel only READS the manifest (:func:`read_manifest`).
+calls :func:`write_run_manifest`. That records the file and every project
+file it imported. The Design data panel only READS the manifest
+(:func:`read_manifest`).
 
 Files stay the source of truth (ACDE.md): the manifest is a rebuildable
 index — variable name, runtime type, preview data, artifact pointer — and
 is never the only holder of design information. Sympy content persists as
 ``srepr`` (re-parseable text) plus the rendered LaTeX string, NEVER as
-pickles. Figures need no persistence of their own: every plot is saved to
-the img folder anyway.
+pickles. A figure is not part of the manifest: every plot saves its image in
+the img folder and its curves and settings in
+``results/<fileName>.figure.npz`` (SLiCAPplots, 2026-12-08), from which it is
+opened again with its cursors.
 
-Manifest structure (one per project, sections keyed by instruction file)::
+Manifest structure (one per project, sections keyed by Python file)::
 
     {"version": 1,
      "sections": {
@@ -35,6 +38,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -46,8 +50,8 @@ MANIFEST_NAME = "design_data.json"
 # panel can COUNT it as hidden — nothing silently disappears — and the
 # preferences can enable it once it is added there.
 KNOWN_KINDS = ["result", "circuit", "figure", "traces", "measurements",
-               "expression", "matrix", "snippet", "number", "array", "list",
-               "text", "other"]
+               "dataset", "expression", "matrix", "snippet", "number",
+               "array", "list", "text", "other"]
 
 # A lone object of a family is FILTERED as its family: `MEAS4 = sl.measure(...)`
 # is classified "measurement" (the dict form is "measurements") and a single
@@ -119,6 +123,14 @@ def classify(value) -> str:
     # filtered with the matrices (KIND_FAMILY)
     if cname.endswith("SLiCAPstateSpace.StateSpace"):
         return "statespace"
+    # A dataset: the numeric arrays of one analysis, which sl.make_traces()
+    # and sl.measure() read. It reaches the instruction file as
+    # SP1 = sl.makeSpectrum(...) or D1 = sl.makeDataset(...). Without this
+    # branch it is "other", which the panel hides, so the variable would be
+    # invisible (Anton, 2026-12-01).
+    from SLiCAP.SLiCAPtraces import dataset as _dataset
+    if isinstance(value, _dataset):
+        return "dataset"
     # A trace set: identified by the class, not by its module path - the
     # trace class lives in SLiCAPtraces and is re-exported by SLiCAPplots.
     from SLiCAP.SLiCAPtraces import trace as _trace, measurement as _meas
@@ -142,8 +154,12 @@ def classify(value) -> str:
         return "matrix"
     if isinstance(value, sp.Basic):
         return "expression"
+    # True or False is a WORD, not a number: "number" would show it as
+    # 1.0. It was "other" until 2026-11-28, and "other" carries no value
+    # at all, so the manifest held the name of a flag without its state:
+    # the stopped and ended of a system run, and the slope of a net
     if isinstance(value, bool):
-        return "other"
+        return "text"
     if isinstance(value, (int, float, complex)):
         return "number"
     if isinstance(value, np.ndarray):
@@ -272,6 +288,8 @@ def _preview(value, kind: str) -> dict:
             return {"fileName": getattr(value, "fileName", ""),
                     "fileType": getattr(value, "fileType", ""),
                     "traces": list(getattr(value, "traceDict", {}))[:100]}
+        if kind == "dataset":
+            return _dataset_preview(value)
         if kind == "traces":
             # expandable children, like a result's attributes: one row per
             # TRACE, so the explorer shows what is in the dictionary instead
@@ -311,7 +329,7 @@ def _preview(value, kind: str) -> dict:
                     "pprint": np.array2string(value, precision=4,
                                               threshold=24)[:2000]}
         if kind == "text":
-            return {"value": value[:500]}
+            return {"value": str(value)[:500]}       # str: a bool is a word
     except Exception as e:               # preview must never kill the run
         return {"error": str(e)[:200]}
     return {}
@@ -552,6 +570,37 @@ def _dict_entries(d: dict) -> list[dict]:
     return out
 
 
+def _dataset_preview(data) -> dict:
+    """Manifest preview for a dataset: what it is a function of, how many
+    points it holds, and one child row per SIGNAL.
+
+    The signals are the children, and the abscissa is not one of them. The
+    Traces dialog reads the child names as the signals the dataset offers
+    (``trace_sources.signal_names``), so a row that is not a signal would
+    be offered as one (2026-12-01).
+    """
+    x_name = str(getattr(data, "x_name", "") or "")
+    x_data = getattr(data, "x_data", None)
+    points = 0 if x_data is None else len(x_data)
+    signals = dict(getattr(data, "signals", {}) or {})
+    units = dict(getattr(data, "units", {}) or {})
+    out = []
+    for name, values in list(signals.items())[:100]:
+        kind = classify(values)
+        entry = {"name": str(name), "kind": kind, "class": _class_name(values)}
+        entry.update(_preview(values, kind))
+        if units.get(name):
+            entry["units"] = str(units[name])
+        out.append(entry)
+    return {"value": "{0} signal{1}, {2} point{3} vs {4}".format(
+                len(signals), "" if len(signals) == 1 else "s",
+                points, "" if points == 1 else "s", x_name or "no abscissa"),
+            "x_name": x_name,
+            "points": points,
+            "step": bool(getattr(data, "step_params", None)),
+            "attributes": out}
+
+
 def _attr_entries(result) -> list[dict]:
     """Child entries for a result's non-empty return-value attributes."""
     out = []
@@ -738,24 +787,26 @@ def read_manifest(results_dir=None) -> dict:
     return {"version": 1, "sections": {}}
 
 
-def write_manifest(namespace: dict, source_name: str,
-                   results_dir=None, source_dir=None) -> Path:
-    """Merge one instruction file's section into the project manifest.
-
-    Called by the generated ``main.py`` after importing the instruction
-    file: ``write_manifest(vars(GUItest), "GUItest.py")``. *results_dir*
-    and *source_dir* default to the project's results path and the current
-    working directory (main.py runs from the project root).
-    """
-    path = manifest_path(results_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    src = Path(source_dir or os.getcwd()) / source_name
-    data = read_manifest(results_dir)
-    data["sections"][source_name] = {
-        "hash": _source_hash(src),
+def _section(namespace: dict, source_path: Path) -> dict:
+    """The manifest section of one executed file."""
+    return {
+        "hash": _source_hash(source_path),
         "timestamp": time.time(),
         "variables": variables_of(namespace),
     }
+
+
+def _store_sections(sections: dict, results_dir=None) -> Path:
+    """Merge *sections* into the project manifest in one write. *sections*
+    maps a section name to its section, or to None to remove it."""
+    path = manifest_path(results_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = read_manifest(results_dir)
+    for name, section in sections.items():
+        if section is None:
+            data["sections"].pop(name, None)
+        else:
+            data["sections"][name] = section
     # atomic: two runs must not corrupt the manifest
     fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".tmp")
     try:
@@ -779,6 +830,83 @@ def write_manifest(namespace: dict, source_name: str,
             pass
         raise
     return path
+
+
+def section_name(source_file, project_root=None) -> str:
+    """The manifest key of a Python file: its path relative to the project
+    folder (the current working directory by default), with "/" on every
+    system. A file in the project folder itself is keyed by its name."""
+    root = Path(project_root or os.getcwd()).resolve()
+    return Path(os.path.relpath(Path(source_file).resolve(), root)).as_posix()
+
+
+def write_manifest(namespace: dict, source_name: str,
+                   results_dir=None, source_dir=None) -> Path:
+    """Merge one file's section into the project manifest.
+
+    *results_dir* and *source_dir* default to the project's results path
+    and the current working directory (the project folder).
+    """
+    source = Path(source_dir or os.getcwd()) / source_name
+    return _store_sections({source_name: _section(namespace, source)},
+                           results_dir)
+
+
+def _project_modules(project_root: Path) -> list:
+    """``[(source file, module), ...]`` of the imported modules whose file
+    is in the project folder or a subfolder of it. ``sys.modules`` keeps
+    them in the order in which their imports finished. A module whose
+    import failed is not in it."""
+    found = []
+    for name, module in list(sys.modules.items()):
+        if name in ("__main__", "__mp_main__"):
+            continue
+        file_name = str(getattr(module, "__file__", None) or "")
+        # A module imported from a file has an absolute file name. PySide6
+        # keeps internal modules in memory under a relative one
+        # ("shibokensupport/feature.py"), which resolve() would place in
+        # the project folder.
+        if not file_name.endswith(".py") or not os.path.isabs(file_name):
+            continue
+        source = Path(file_name).resolve()
+        if not source.is_file():
+            continue
+        try:
+            inside = source.relative_to(project_root)
+        except ValueError:
+            continue
+        # a virtual environment inside the project folder is not design data
+        if "site-packages" in inside.parts or "dist-packages" in inside.parts:
+            continue
+        found.append((source, module))
+    return found
+
+
+def write_run_manifest(run_stem: str, results_dir=None,
+                       project_root=None) -> Path:
+    """Record a run in the project manifest: one section for the file that
+    was run and one for every project file it imported, directly or
+    indirectly. The generated ``main.py`` calls this, also when the run
+    stopped with an error: the files whose import finished are recorded.
+
+    An imported file without design data gets no section. The file that
+    was run is the last to finish, so it is the newest section: where two
+    files use one name, its value is the one the dialogs offer.
+    """
+    root = Path(project_root or os.getcwd()).resolve()
+    run_name = run_stem + ".py"
+    sections = {}
+    now = time.time()
+    for order, (source, module) in enumerate(_project_modules(root)):
+        name = section_name(source, root)
+        section = _section(vars(module), source)
+        # one step apart: the order of the run decides which is newest
+        section["timestamp"] = now + order * 1e-6
+        if section["variables"] or name == run_name:
+            sections[name] = section
+        else:
+            sections[name] = None
+    return _store_sections(sections, results_dir)
 
 
 def section_is_stale(section: dict, source_path: Path) -> bool:

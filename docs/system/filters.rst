@@ -191,3 +191,28 @@ Set by ``makeFilter()``:
 The pins of a filter block and the link to the circuit of its design belong
 to the block, not to the filter. The editor reads the circuit from the
 ``makeCircuit()`` line of the design script.
+
+The initial state of a filter block
+===================================
+
+A filter block has the parameter ``x0``, the input value before the start
+of the run. The block starts as if its input had been ``x0`` since the
+infinite past, so the transient of the start is absent while the input
+stays at ``x0``. The default ``x0 = 0`` starts the filter from the zero
+state.
+
+The state is the steady state of the filter as the run computes it, for
+the sample period of its clock. It is computed after the coefficients are
+loaded and before the first tick. A run that continues from a state file
+(``resume=True``) takes the state from that file instead.
+
+``x0`` is a number in SLiCAP notation or an expression in the parameters of
+the sheet. Set it in the Properties of the block. In a run script it is the
+keyword argument ``x0`` of ``Filter``::
+
+    blk = system.add(Filter(check_design(designs, "LPF", []), x0=1.5), "F1",
+                     domain="ref")
+
+A filter with a pole at 0 Hz, an integrator, has no steady state for a
+constant input. A nonzero ``x0`` then stops the run with an error that
+names the block.

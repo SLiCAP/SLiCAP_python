@@ -66,8 +66,13 @@ class ParameterDialog(QDialog):
                  edit_mode: bool = False,
                  style=None,
                  parent=None,
-                 latex_scale=None):
+                 latex_scale=None,
+                 dialect: str = "slicap"):
+        """*dialect*: the schematic type, "slicap", "ngspice" or "system",
+        whose rule for a parameter name applies (SLiCAPlex.check_name)."""
         super().__init__(parent, Qt.Window)
+        from SLiCAP.SLiCAPlex import NAME_DIALECTS
+        self._dialect = dialect if dialect in NAME_DIALECTS else "slicap"
         from .config import default_style
         from .latex_label import LATEX_INSTALLED
         self._style = style or default_style()
@@ -127,6 +132,13 @@ class ParameterDialog(QDialog):
         btn_row.addWidget(hint)
         btn_row.addStretch(1)
         outer.addLayout(btn_row)
+        # why a name cannot be used: checked when it is entered and before
+        # the table is accepted (NAMES.md N.3.f)
+        self._name_error = QLabel("")
+        self._name_error.setWordWrap(True)
+        self._name_error.setStyleSheet("color: #b00020;")
+        outer.addWidget(self._name_error)
+        self._table.itemChanged.connect(self._show_name_errors)
 
         # ── show on schematic ─────────────────────────────────────────────────
         self._show_cb = QCheckBox("Show on schematic (parameters are always netlisted)")
@@ -194,7 +206,21 @@ class ParameterDialog(QDialog):
         place = self._show_cb.isChecked() and not self._edit_mode
         self._action_btn.setText("Place" if place else "OK")
 
+    def name_errors(self) -> list:
+        """The reasons SLiCAPlex.check_name() gives for the names of the
+        table, in table order."""
+        from SLiCAP.SLiCAPlex import check_name
+        reasons = [check_name(name, self._dialect)
+                   for name, _value in self._current_params()]
+        return [r for r in reasons if r]
+
+    def _show_name_errors(self, *_args) -> None:
+        self._name_error.setText("\n".join(self.name_errors()))
+
     def _on_action(self) -> None:
+        self._show_name_errors()
+        if self.name_errors():
+            return                          # the table stays open
         if self._latex_ok:
             from .latex_preview_dialog import confirm_render
             from .parameter_item import ParameterItem

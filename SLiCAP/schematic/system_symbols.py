@@ -55,6 +55,13 @@ UPDATE_CLOCK = "cu"
 FILTER_CLASS = "Filter"
 FILTER_PINS = ("x", "y", SIGNAL_CLOCK, UPDATE_CLOCK)
 
+# The clock pins of a rate converter (Specs 19.1, 19.4), in place of cp:
+# the input clock on the left edge, the output clock on the right edge
+# (Anton, 2026-12-04: "It should be ci and co for input and output").
+INPUT_CLOCK = "ci"
+OUTPUT_CLOCK = "co"
+RATE_CLOCKS = (INPUT_CLOCK, OUTPUT_CLOCK)
+
 
 def _default_text(value) -> str:
     """The parameter default as the block shows it."""
@@ -70,9 +77,11 @@ def _default_text(value) -> str:
 def declaration(cls) -> dict:
     """The declaration of function class *cls* as plain data: name,
     kind ("algebraic" or "clocked"), inputs, outputs, params
-    ``[(name, default), ...]`` and types ``{pin: dtype name}`` for EVERY
-    signal pin, float64 included: a symbol pin without a type entry is
-    untyped (a port, a probe), a function pin never is."""
+    ``[(name, default), ...]``, types ``{pin: dtype name}`` for EVERY
+    signal pin, float64 included, and rate. A symbol pin without a type
+    entry is untyped (a port, a probe), a function pin never is. rate is
+    True for a rate converter, which has the clock pins ci and co in
+    place of cp (Specs 19.1)."""
     from SLiCAP.system.function import Function
     if not (inspect.isclass(cls) and issubclass(cls, Function)) or cls.kind is None:
         raise TypeError("%r is not a function class" % (cls,))
@@ -86,6 +95,7 @@ def declaration(cls) -> dict:
     return {"name": cls.__name__, "kind": cls.kind,
             "inputs": list(cls.inputs), "outputs": list(cls.outputs),
             "params": params, "types": types,
+            "rate": getattr(cls, "input_kernel", None) is not None,
             "doc": (inspect.getdoc(cls) or "").split("\n")[0]}
 
 
@@ -99,7 +109,7 @@ _MARK = 4                 # depth of the dynamic-input mark
 
 def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
               model=None, params_field="", description="", types=None,
-              names=(), extra=None) -> str:
+              names=(), extra=None, rate=False) -> str:
     """The symbol file text of a block with the layout of Specs 9.5
     (Anton, 2026-11-17, decisions A and B): signal inputs on the left and
     outputs on the right, one row of 2 G per signal; for a clocked block
@@ -108,11 +118,15 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
     *controls* (the parameter pins of a programmable filter) has a
     horizontal line under the signal part and a parameter part of 2 G
     below it, with the update clock ``cu`` leftmost on the bottom edge,
-    marked, and the controls 3 G from it and 2 G apart. Pin names are
-    drawn inside the box by the editor (data-show-pinnames). *types* maps
-    every signal pin to its data type; the clock pins get ``clock``."""
+    marked, and the controls 3 G from it and 2 G apart. A rate converter
+    (*rate*, Specs 19.4) has the input clock ``ci`` on the left and the
+    output clock ``co`` on the right, at the height of ``cp``, in place
+    of ``cp``. Pin names are drawn inside the box by the editor
+    (data-show-pinnames). *types* maps every signal pin to its data
+    type; the clock pins get ``clock``."""
     inputs, outputs, controls = list(inputs), list(outputs), list(controls)
-    ports = inputs + outputs + ([CLOCK_PIN] if clocked else [])
+    clocks = list(RATE_CLOCKS) if rate else [CLOCK_PIN] if clocked else []
+    ports = inputs + outputs + clocks
     if controls:
         ports += [UPDATE_CLOCK] + controls
     m = max(len(inputs), len(outputs), 1)
@@ -134,7 +148,10 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
         pos[pin] = (-hw, top + G + 2 * G * i, -hw - STUB, top + G + 2 * G * i)
     for i, pin in enumerate(outputs):
         pos[pin] = (hw, top + G + 2 * G * i, hw + STUB, top + G + 2 * G * i)
-    if clocked:
+    if rate:                      # the clock of each side on its own edge
+        pos[INPUT_CLOCK] = (-hw, line - G, -hw - STUB, line - G)
+        pos[OUTPUT_CLOCK] = (hw, line - G, hw + STUB, line - G)
+    elif clocked:
         pos[CLOCK_PIN] = (-hw, line - G, -hw - STUB, line - G)
     if controls:
         pos[UPDATE_CLOCK] = (-hw + G, bottom, -hw + G, bottom + STUB)
@@ -156,8 +173,9 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
                      f'stroke="black" stroke-width="1"/>')
         if port in dirs:
             lines.append(_arrowhead(ex, ey, nx, ny, dirs[port] == "in", f))
-        elif port == CLOCK_PIN:          # the dynamic-input mark, on the left edge
-            lines.append(f'<polyline points="{f(ex)} {f(ey - 3)}  {f(ex + _MARK)} {f(ey)}  '
+        elif port in (CLOCK_PIN,) + RATE_CLOCKS:   # the dynamic-input mark, on a side edge
+            mark = _MARK if nx < ex else -_MARK     # pointing into the box
+            lines.append(f'<polyline points="{f(ex)} {f(ey - 3)}  {f(ex + mark)} {f(ey)}  '
                          f'{f(ex)} {f(ey + 3)}" fill="none" stroke="black" stroke-width="1"/>')
         else:                            # the update clock, on the bottom edge
             lines.append(f'<polyline points="{f(ex - 3)} {f(ey)}  {f(ex)} {f(ey - _MARK)}  '
@@ -170,7 +188,7 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
                      f'data-node="{port}"/>')
     all_types = dict(types or {})
     for port in ports:
-        if port in (CLOCK_PIN, UPDATE_CLOCK):
+        if port in (CLOCK_PIN, UPDATE_CLOCK) + RATE_CLOCKS:
             all_types[port] = CLOCK_TYPE
         elif port not in all_types:
             all_types[port] = FLOAT
@@ -186,7 +204,8 @@ def symbol_svg(cls) -> str:
     description = "%s function: %s" % (d["kind"].capitalize(), d["doc"] or d["name"])
     return block_svg(d["name"], d["inputs"], d["outputs"], d["kind"] == "clocked",
                      params_field=";".join("%s|%s|1|1" % kv for kv in d["params"]),
-                     description=description, types=d["types"])
+                     description=description, types=d["types"],
+                     rate=d["rate"])
 
 
 def design_declaration(design) -> dict:
@@ -247,12 +266,22 @@ def design_symbol_svg(design, schematic="") -> str:
     return filter_symbol_svg(d["name"], d["controls"], d["doc"], schematic)
 
 
+def filter_params() -> list:
+    """The block parameters of a filter block, ``[(name, default), ...]``:
+    the parameters of the class ``Filter`` other than its design (Specs
+    20.4)."""
+    from SLiCAP.SLiCAPsystem import Filter
+    return [(k, v) for k, v in declaration(Filter)["params"] if k != "design"]
+
+
 def filter_symbol_svg(name, controls, doc="", schematic="") -> str:
     """The symbol file text of a filter block named *name* (the design's
     name, shown as the block's label) with the parameter pins
-    *controls*: the layout of ``block_svg``, ``data-design="1"`` and the
-    circuit *schematic* of the design for the descent."""
+    *controls*: the layout of ``block_svg``, the block parameters of
+    ``filter_params``, ``data-design="1"`` and the circuit *schematic*
+    of the design for the descent."""
     return block_svg(name, ["x"], ["y"], True, controls,
+                     params_field=";".join("%s|%s|1|1" % kv for kv in filter_params()),
                      description=doc or "Filter %s" % name,
                      extra={"design": "1", "schematic": schematic})
 
@@ -272,7 +301,8 @@ def is_current_design(symbol, controls) -> bool:
         types[UPDATE_CLOCK] = CLOCK_TYPE
         types.update({p: FLOAT for p in controls})
     return (list(symbol.nodes) == ports and dict(symbol.pin_types) == types
-            and symbol.is_design)
+            and symbol.is_design
+            and list(symbol.params) == [k for k, _ in filter_params()])
 
 
 def is_design_block(symbol) -> bool:
@@ -306,10 +336,11 @@ def is_current(symbol, cls) -> bool:
     """Whether library *symbol* still matches the declaration of *cls*:
     the same pins in the same order, the same types and parameter names."""
     d = declaration(cls)
-    ports = d["inputs"] + d["outputs"] + ([CLOCK_PIN] if d["kind"] == "clocked" else [])
+    clocks = (list(RATE_CLOCKS) if d["rate"]
+              else [CLOCK_PIN] if d["kind"] == "clocked" else [])
+    ports = d["inputs"] + d["outputs"] + clocks
     types = dict(d["types"])
-    if d["kind"] == "clocked":
-        types[CLOCK_PIN] = CLOCK_TYPE
+    types.update({pin: CLOCK_TYPE for pin in clocks})
     if list(symbol.nodes) != ports or dict(symbol.pin_types) != types:
         return False
     if cls.__name__ in FIXED_SYMBOLS and not symbol.params:

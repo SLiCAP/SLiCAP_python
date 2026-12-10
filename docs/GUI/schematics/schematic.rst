@@ -112,7 +112,10 @@ By default each schematic is displayed in a separate tab, but each open schemati
        (:kbd:`Ctrl+[`), Send to back (:kbd:`Ctrl+Shift+[`).
    * - **View**
      - Fit (:kbd:`F`), Zoom In (:kbd:`+`), Zoom Out (:kbd:`-`),
-       Reset Zoom (:kbd:`Ctrl+0`).
+       Reset Zoom (:kbd:`Ctrl+0`). The mouse wheel zooms at the pointer.
+       A drag with the middle or the right mouse button pans the view,
+       also while wiring. A right click without movement finishes the
+       wire.
    * - **Circuit**
      - What reaches the netlist: Symbol (:kbd:`S`), Wire (:kbd:`W`), Net
        Label (:kbd:`L`), Junction (:kbd:`J`), Library, New subcircuit symbol

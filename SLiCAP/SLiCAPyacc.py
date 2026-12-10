@@ -43,7 +43,7 @@ import sympy as sp
 import SLiCAP.SLiCAPconfigure as ini
 from copy import deepcopy
 from SLiCAP.SLiCAPhtml import htmlPage
-from SLiCAP.SLiCAPlex import _tokenize, _printError
+from SLiCAP.SLiCAPlex import _tokenize, _printError, check_name
 from SLiCAP.SLiCAPprotos import _MODELS, _DEVICES, circuit, element, modelDef
 from SLiCAP.SLiCAPmath import fullSubs
 
@@ -362,6 +362,18 @@ def _addTitle(name, cirType, title):
     elif cirType == 'main':
         _CIRCUITS[name].title = title
     
+def _refused_name(name, token):
+    """1 after reporting a parameter name that check_name() refuses, else
+    0 (NAMES.md N.3.a). Called for the parameter definitions of .param,
+    .subckt and X lines; a model or element parameter is checked against
+    its model instead."""
+    reason = check_name(name, "slicap")
+    if reason:
+        _printError("Error: " + reason, token)
+        return 1
+    return 0
+
+
 def _createSubCKT(line, name, cirType):
     global _CIRCUITS, _USERCIRCUITS, _SLiCAPCIRCUITS
     nodes  = []
@@ -372,6 +384,7 @@ def _createSubCKT(line, name, cirType):
             nodes.append(line[i].value)
         elif line[i].type == "PARDEF":
             parName, parValue = line[i].value
+            errors += _refused_name(parName, line[i])
             params[parName] = parValue
         else:
             _printError("Error: Unexpected input.", line[i])
@@ -590,6 +603,7 @@ def _parseSubcircuitElement(line, name, cirType):
         for i in range(modelPos + 1, len(line)):
             if line[i].type == "PARDEF":
                 key, value = line[i].value
+                errors += _refused_name(key, line[i])
                 newElement.params[key] = value
             else:
                 errors += 1
@@ -626,6 +640,7 @@ def _parseCommand(line, name, cirType):
         for i in range(1, len(line)):
             if line[i].type == 'PARDEF':
                 parName, parValue = line[i].value
+                errors += _refused_name(parName, line[i])
                 parDef[parName] = parValue
             else:
                 errors += 1
@@ -676,6 +691,11 @@ def _parseCommand(line, name, cirType):
         if errors == 0:
             model = newModelDef
             _addModel(name, cirType, model)
+    # the errors of the command count for the circuit: before 2026-12-05
+    # they were printed but not counted, so a refused .param or an unknown
+    # model parameter left makeCircuit() with 0 errors
+    if errors:
+        _addErrors(name, cirType, errors)
 
 def _parseLibrary(line, name, cirType):
     """

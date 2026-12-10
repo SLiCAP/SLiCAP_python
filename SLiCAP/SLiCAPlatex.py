@@ -1257,7 +1257,14 @@ def _TEXcreateCSVtable(headerList, linesList, alignstring, unitpos=None, caption
                 TEX += ('$\\mathrm{' + field + '}$ &') if field != '' else ' &'
             elif type(field) == str:
                 if field != '':
-                    TEX +=  '\\small{' + _texText(field) + '} &'
+                    # No font-size switch: the size of a table is the
+                    # document's business, not the data's. It used to write
+                    # '\\small{...}' per cell, which a LaTeX document can
+                    # neither override nor carry to another target - and in
+                    # an HTML or RST rendering it means nothing at all.
+                    # A document that wants a smaller table sets that on
+                    # the table. (Anton, 2026-11-29.)
+                    TEX += _texText(field) + ' &'
                 else:
                     TEX += ' &'
             elif value_fn is not None:

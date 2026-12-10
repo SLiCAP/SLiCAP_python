@@ -7,9 +7,23 @@ from .sizing import chars
 
 
 class NetLabelDialog(QDialog):
+    """The properties of a net (Specs 18.12).
+
+    Two of them are the user's: the NAME, which is the signal name of
+    the diagram and the key of its trace, and the LABEL, free text for
+    plotting, offered with *offer_label*. The rest are DERIVED from the
+    driving output and are shown without being editable (*properties*,
+    from system_dialect.net_properties): the data type, which the symbol
+    gives, and the update rate, the slope and the range, which the
+    engine resolves from the wires and which therefore come from the
+    most recent run.
+    """
+
     def __init__(self, current_name: str | None, display: bool,
                  locked: bool = False, offer_dc: bool = False,
-                 show_dc: bool = False, parent=None):
+                 show_dc: bool = False, offer_label: bool = False,
+                 label: str = "", properties: dict | None = None,
+                 parent=None):
         super().__init__(parent, Qt.Window)
         self.setWindowTitle("Net Label")
         self.setMinimumWidth(chars(self, 40))
@@ -34,6 +48,15 @@ class NetLabelDialog(QDialog):
             form.addRow("Net name:", self._name_edit)
             outer.addLayout(form)
 
+        self._label_edit = QLineEdit(label or "")
+        if offer_label:
+            self._label_edit.setPlaceholderText("free text, for plotting")
+            self._label_edit.setToolTip(
+                "The label of the net (Specs 18.12.1): the text a plot puts\n"
+                "on its trace. The NAME above is the signal name of the\n"
+                "diagram and the key of the trace; this is free text.")
+            form.addRow("Label (plots):", self._label_edit)
+
         self._display_cb = QCheckBox("Display net name on schematic")
         self._display_cb.setChecked(display)
         outer.addWidget(self._display_cb)
@@ -53,6 +76,28 @@ class NetLabelDialog(QDialog):
         if offer_dc:
             outer.addWidget(self._dc_cb)
 
+        # the derived properties: shown, never edited (Specs 18.12.2)
+        if properties is not None:
+            shown = QFormLayout()
+            unknown = "not resolved yet: run the diagram"
+            rows = [("Driven by:", properties.get("driver")),
+                    ("Data type:", properties.get("type")),
+                    ("Update rate:", properties.get("rate")),
+                    ("Carries a slope:",
+                     None if properties.get("slope") is None
+                     else ("yes" if properties["slope"] else "no")),
+                    ("Range:", properties.get("range") or
+                     (None if not properties.get("ran") else "unbounded"))]
+            for title, value in rows:
+                field = QLabel(str(value) if value else unknown)
+                if not value:
+                    field.setStyleSheet("color: grey; font-style: italic;")
+                shown.addRow(title, field)
+            note = QLabel("Derived from the driving output, not editable.")
+            note.setStyleSheet("color: grey; font-style: italic;")
+            outer.addLayout(shown)
+            outer.addWidget(note)
+
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
@@ -69,6 +114,9 @@ class NetLabelDialog(QDialog):
 
     def display(self) -> bool:
         return self._display_cb.isChecked()
+
+    def plot_label(self) -> str:
+        return self._label_edit.text().strip()
 
     def show_dc(self) -> bool:
         return self._dc_cb.isChecked()

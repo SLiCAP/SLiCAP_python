@@ -315,6 +315,334 @@ Additions
 
      The page *Response of a designed filter* describes it.
 
+Version 6.5.1
+-------------
+
+Bug fixes
+~~~~~~~~~
+
+#. **A long spectrum on a logarithmic frequency axis.** A trace of many
+   points is drawn reduced: the smallest and the largest sample of each bin.
+   The bins were equal in frequency. On a logarithmic axis the lowest decades
+   then fell into the first bin and got no points. A spectrum of a million
+   points, 50 Hz apart, seemed to start at 4 kHz. On a logarithmic axis the
+   bins are now equal in the logarithm of the frequency. Every sample of a
+   sparse decade is drawn.
+
+Additions
+~~~~~~~~~
+
+#. **An amplitude density for ``sl.makeSpectrum()``.** The argument
+   ``density="amplitude"`` gives the square root of the squared density,
+   in the unit of the signal per square root of Hz. It is the form in which
+   a noise floor is quoted. The Spectrum dialog offers it under
+   :guilabel:`Result`. ``dB_20()`` applies to it. ``RMS_NOISE()`` does not,
+   because it integrates a squared density.
+
+#. **Averages of a noise run.** The new instruction ``sl.runSpectrum()``
+   runs a system several times and gives the mean spectral density of the
+   runs. The sequence of every noise source is another one in each run. The
+   bin width stays one over the run length, and the scatter of a noise floor
+   drops by one over the square root of the number of runs. Only the first
+   run is kept, in the attribute ``record`` of the result, so the memory does
+   not grow with the number of runs. ``step=`` gives one spectrum per step
+   value. The tick program is compiled once and reused by every run. The
+   Instruction menu has an entry :guilabel:`Create / edit averaged
+   spectrum`. A run whose records would need more than half of the available
+   memory is refused before it starts.
+
+#. **A report of a crash.** A crash inside Qt kills the GUI without a
+   Python traceback. The report of the crash, the Python frames of every
+   thread, is now written to ``~/SLiCAP/crash.log``. Before, it went to the
+   terminal, and a GUI started from a launcher has none. The file is
+   appended to, with a header for each start.
+
+#. **Cursors on a figure of an earlier run.** A double-click on a figure in
+   the Design data pane now opens it in a plot window with its cursors.
+   ``show=True`` is no longer needed for that. Before, the saved image was
+   opened. That is still possible with :guilabel:`Open image`. Every figure
+   is stored in ``results/<file name>.figure.npz``, and
+   ``sl.openFigure()`` shows it from a script. A project must be run once to
+   store its figures.
+
+#. **Design data of imported files.** :menuselection:`Instruction --> Run`
+   on a script that imports instruction files now fills the Design data
+   panel for each of these files. Before, only the variables of the script
+   itself were listed. When the run stops with an error, the files that
+   finished are listed.
+
+#. **Data files from a project script.** A project script can hand numeric
+   data to the instruction files. ``sl.dataset2csv()`` writes one run as a
+   data file in the ``csv/`` folder, and ``sl.csv2dataset()`` reads it as a
+   dataset. A data file starts with the signature ``SLiCAP dataset``, so it
+   cannot be confused with a specification file. ``csv2specs()`` refuses a
+   data file. ``csv2traces()`` reads both a data file and the older x/y
+   pair files. The trace dialog lists the data files of ``csv/`` as
+   results, and :menuselection:`Instruction --> Import data file…` reads one
+   into the instruction file.
+
+#. **One rule for parameter names.** A parameter name is checked where it
+   is defined: in a netlist, in the parameter table of a schematic, in the
+   ``params=`` and ``step=`` of an NGspice instruction, and in the
+   parameters of a system run. Python keywords, such as ``in``, are refused.
+   ``E``, ``I`` and ``pi`` are refused, because they are constants.
+   ``makeCircuit()`` accepted ``.param pi=3`` with 0 errors before. In an
+   NGspice schematic or instruction, the names that NGspice reserves are
+   refused as well, such as ``time`` and ``sqrt``. The reason names the
+   name. The parameter table of a schematic stays open until every name is
+   valid.
+
+#. **Python built-in names as parameters.** The names of Python built-in
+   functions, such as ``dir``, ``id`` and ``sum``, are now circuit
+   parameters inside an expression. Before, ``{2*dir}`` gave "Error in
+   expression." without a cause. ``abs``, ``max``, ``min``, ``pow`` and
+   ``round`` remain functions.
+
+#. **A function hidden by a parameter.** A trace expression that calls a
+   function whose name is also a parameter or a signal of the result, such
+   as ``exp(y)`` with a parameter ``exp``, is refused with a message that
+   names the parameter.
+
+#. **Array stepping of a system run.** ``runSystem(..., step=...)`` takes
+   the method ``array``. It steps several parameters per run, with one
+   list of values per run, as the NGspice instructions do. The run dialog
+   offers the method.
+
+#. **Stepped runs on different points.** The runs of a stepped system run
+   may now differ in their points, for example when the run length or the
+   clock is stepped. ``R.dataset()`` then gives one array per run instead
+   of an error. A goal function reduces each run on its own points, and
+   every run gives a trace of its own. An expression over all runs at once
+   is refused with an error message.
+
+#. **The timing error of a clock.** Every clock symbol of a system
+   diagram has an input ``te``, on its left side under the clock input.
+   The signal on it is the timing error of that clock's domain, in
+   seconds, and a positive value is a late edge. The error is noise on
+   the edges of the nominal grid: it changes neither the schedule nor
+   the duration of a tick. Leaving the pin open gives a run that is
+   exactly the run of 6.5.0, and no slower: a block whose inputs carry
+   no timing error runs the arithmetic of 6.5.0. The run script writes
+   the wire as ``system.drive_error(domain, block, output)``.
+
+   The model holds while every error stays inside half a period of its
+   own domain, ``|e| < T/2``. A run counts the ticks on which an error
+   leaves that bound and the report names the domain, with the count and
+   the largest value reached. The error itself is used as the signal
+   gives it: it is never clipped, because a clipped error is not the
+   error the diagram specifies and its RMS is lower than the value asked
+   for.
+
+   A jitter profile is drawn in the diagram, not set as a number on the
+   clock. White jitter is a noise source. Shaped jitter is that source
+   followed by a filter. One source serves one domain: two clocks do not
+   share their noise.
+
+   A block reads its inputs at its own instant, the nominal tick plus
+   the error of its own domain. An analytic source evaluates its
+   waveform at that instant exactly. A filter of an analog model
+   corrects the state it computes, and its output carries its slope, so
+   a reader sees the value at its own instant. A signal carries a slope
+   only where a reader needs one, resolved before the run, so a diagram
+   without a wired ``te`` costs nothing.
+
+   The new manual page *Clocks and timing error* describes it.
+
+#. **One clock symbol, with its frequency as a signal.** The reference
+   clock ``CLK`` has one input for its frequency, ``f``, and carries no
+   parameter. The signal on that pin is the frequency in Hz, read every
+   tick. A fixed frequency is a constant block ``CONST`` (prefix ``K``)
+   wired to it. An open ``f`` is refused by name.
+
+   One place gives the frequency, and that place is a block in the
+   diagram. The sheet reads a constant on ``f`` and shows the clock
+   labels before a run. With any other driver the labels show the
+   values of the most recent run.
+
+   The separate driven clock symbol ``CLKF`` of 6.5.0 is gone. A
+   diagram that holds one loads as a ``CLK``, with its frequency and
+   clock wires intact. The parameter ``f_ref`` of a ``CLK`` drawn with
+   6.5.0 is dropped on loading. The editor says so once, per diagram:
+   place a constant, give it the frequency, wire it to ``f`` and save.
+
+#. **The net.** A wire of a system diagram is an object with
+   properties. Two are yours: its ``name``, which is the signal name of
+   the diagram and the key of its trace, and its ``label``, free text
+   that a plot puts on the trace. The others are derived from the
+   driving output: the data type, the update rate, whether the signal
+   carries a slope, and the range where the producer knows it, such as
+   the limits of a ``Clip``. The net dialog of a wire shows the derived
+   four and does not let them be edited.
+
+   The engine resolves them before a run and the result records them, so
+   the editor shows what ran instead of deriving it a second time. They
+   are in the Design data of the run, under ``nets``.
+
+#. **A phase detector, a multiplier and a phase input.** Three
+   additions to the block library.
+
+   - ``PhaseDetector`` compares two phases. Its output is the gain times
+     their difference in cycles, clipped to a linear range, and it
+     saturates with a SIGN: positive when the signal on ``p`` has the
+     shorter period. That makes it a phase-frequency detector, so a loop
+     with it acquires lock from any offset. Add it to the reference
+     domain, not to the master clock: the real detector sees the
+     reference once per edge, and reference noise above half the
+     reference frequency folds down.
+   - ``Mul2`` multiplies two signals. ``Gain`` multiplies a signal by a
+     constant.
+   - ``NCO`` has a second input, ``ph``, a phase in rad added after the
+     integrator. It does not accumulate. Its uses are the phase noise of
+     an oscillator and phase modulation. Unwired it is zero, and the
+     block then runs exactly as in 6.5.0.
+
+   The new manual page *A phase-locked loop* describes a loop built from
+   them, and says which effects such a model does not show.
+
+#. **The spectrum of a run.** ``sl.makeSpectrum()`` turns the signals of
+   a time-domain dataset into spectra and gives back a frequency-domain
+   dataset, so every trace expression applies to them unchanged::
+
+       SP1 = sl.makeSpectrum(R1.dataset("ref"), ["phi_err"], density=True)
+       D1  = sl.makeDataset({"CLK": SP1})
+       TR1 = sl.make_traces(D1, [{"y": "dB_10(CLK.phi_err)"}])
+
+   With ``density=True`` the result is a squared density per Hz, the
+   convention of every noise spectrum in SLiCAP, so the goal function
+   ``RMS_NOISE()`` integrates it back to an RMS. With ``density=False``
+   it is the single-sided amplitude spectrum, complex, as NGspice's
+   ``fft`` gives it: ``mag()``, ``phase()`` and ``dB_20()`` apply to it.
+
+   ``window`` and its ``order`` are the names of the NGspice
+   instruction, and "hanning" is the default in both. ``start`` and
+   ``stop`` leave the settling out. There is no number of points to
+   give: it follows from the record. There is no interpolation order
+   either, because a system run is equally spaced by construction. A
+   record that is not equally spaced is refused rather than
+   interpolated.
+
+   ``sl.fftSpectrum()`` and ``sl.fftWindow()`` in ``SLiCAPmath`` hold the
+   arithmetic and are available on their own.
+
+#. **The quality of a clock.** The time interval error, the TIE, is the
+   phase error scaled by the carrier, so it is one expression on a
+   stored phase and therefore a trace. The RMS jitter is the goal
+   function ``RMS()`` on that trace, a number a specification can be
+   held against. The phase-noise spectrum is the spectrum of the same
+   trace. The expressions are on the page *Clocks and timing error*.
+
+#. **Rate converters.** ``Downsample`` and ``Upsample`` pass a signal
+   from one clock to another. Each has an input clock ``ci`` on its input
+   side and an output clock ``co`` on its output side, and any ratio of
+   the two clocks is allowed. The input part of the block works at the
+   ticks of ``ci``, the output part at the ticks of ``co``. When both
+   clocks tick at the same moment, the input part goes first.
+
+   - ``Downsample`` adds each input to a register and counts the inputs.
+     At each tick of ``co`` it gives the register divided by the count,
+     the mean of the inputs since the previous tick of ``co``, and sets
+     both to zero. Without an input since that tick the output keeps its
+     value. With an integer ratio N the mean has a zero at every multiple
+     of the frequency of ``co`` below that of ``ci``: the components that
+     would fold onto 0 Hz are removed, and those near them are
+     attenuated.
+   - ``Upsample`` sets a register to each input. At each tick of ``co``
+     it gives the register and sets it to zero, so a tick of ``co``
+     without a new input gives zero. The gain is 1 and there is no
+     interpolation: a filter clocked by ``co`` removes the images.
+
+   The output of a converter belongs to ``co``. A stored output gets one
+   sample per tick of ``co``, and a block without a clock pin after the
+   converter gives new values at the ticks of ``co``. A block with its
+   own clock pin reads the output at its own ticks. The run script
+   writes a converter as ``system.add(Downsample(), "F1", ci="ref",
+   co="CN1")``.
+
+#. **The initial state of a filter block.** A filter block has the
+   parameter ``x0``, the input value before the start of the run. The
+   block starts in the steady state for an input that has been ``x0``
+   since the infinite past, so the transient of the start is absent
+   while the input stays at ``x0``. The default 0 is the zero state of
+   6.5.0. The value is set in the Properties of the block, as a number
+   or an expression in the parameters of the sheet. A diagram saved with
+   6.5.0 gets the parameter when it is opened. The manual page *Response
+   of a designed filter* describes it.
+
+#. **The run length as an expression.** ``t_end`` and ``ticks`` of
+   ``sl.runSystem`` take a text: a number in SLiCAP notation or an
+   expression in the parameters of the run, such as ``t_end="T_run"``. A
+   stepped run evaluates it per step value. The run dialog accepts it too.
+   A run script written before needs to be written again (the Create run
+   script instruction) for an expression with parameters.
+
+#. **The parameters of a run in its traces.** The dataset of a system run
+   carries the parameter values of the run, so ``sl.make_traces`` can use
+   them in its expressions, as in ``"f_dev - f_p"``. A parameter whose value
+   differs between the runs of a stepped run has one value per run.
+   ``sl.makeDataset(params=...)`` makes its definitions usable in the same
+   way, and a filter source gives its parameter values and its ``Ts``.
+
+#. **The time of a run is stored at the stored samples only.** With a
+   driven clock a run recorded the physical time of every master tick. It
+   now records it only at the ticks where a stored signal has a sample. A
+   run of 3.7e8 ticks with two signals on a slower clock wrote 5.4 GB of
+   time before.
+
+#. **The initial condition of the NCO.** The NCO has the parameter ``x0``,
+   the set point before the start of the run. The first deviation is
+   ``kF x0``, limited as every deviation is. The default 0 keeps the start
+   at the centre frequency.
+
+#. **Pan with the right mouse button.** A right-button drag moves the
+   view over the drawing, as the middle-button drag did already, so a
+   touchpad without a middle button can pan a large schematic. A right
+   click without movement keeps its meaning: it finishes the wire being
+   drawn, or opens the menu of a hyperlink. Panning works while wiring,
+   and the wire in progress follows.
+
+Bug fixes
+~~~~~~~~~
+
+#. **A marker took the default colour instead of the trace colour.** A
+   trace with a colour and a marker, but without its own ``markerColor``,
+   had its markers drawn in the default colour of its position on the axis.
+   A marker-only trace with ``color="r"`` could therefore appear cyan. Now a
+   marker without its own colour takes the colour of its trace.
+
+#. **Errors in .param and .model lines were not counted.**
+   ``makeCircuit()`` printed an error in a ``.param`` or ``.model`` line,
+   such as an unknown model parameter, but did not count it. The circuit
+   then reported 0 errors. Now these errors count like every other netlist
+   error.
+
+#. **The A/B cursors did nothing while zoom or pan was selected.** The
+   toolbar's zoom and pan and the A/B cursors all act on the left mouse
+   button, so a click went to the zoom rectangle and no cursor was
+   placed. The Cursors button stayed pressed while it did nothing. The
+   three are now one group: turning the cursors on releases zoom or pan,
+   and picking zoom or pan releases the cursors. The crosshair follows
+   the mouse only and is unchanged.
+
+#. **The time step of a run with a driven clock.** A system diagram with
+   the driven clock symbol ``CLKF`` of 6.5.0 stepped its time by one
+   period of the REFERENCE clock per master tick. That is right only
+   when the master tick is the reference tick. A 1 MHz reference with
+   one domain at 250 kHz gave a step of 1 us on a tick of 4 us, so the
+   time axis of every trace of such a run was wrong by the ratio of the
+   two. The step is now one master tick: the period of the reference
+   divided by the master ratio of the clock tree. A diagram without a
+   driven clock was never affected.
+
+#. **A run shorter than one master tick.** With a driven clock, a
+   ``t_end`` of less than one master tick ran one tick instead of being
+   refused. The refusal comes first now, for every clock.
+
+#. **A flag in the Design data lost its state.** A ``True`` or ``False``
+   was recorded as a value of an unknown kind, which carries no value at
+   all, so the Design data held the name of a flag without its state.
+   The ``stopped`` and ``ended`` of a system run were affected. A
+   logical value is now recorded as the word True or False.
+
 SLiCAP version 6.4 release notes
 ================================
 

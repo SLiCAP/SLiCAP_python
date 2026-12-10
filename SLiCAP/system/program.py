@@ -24,7 +24,20 @@ import types
 
 import numpy as np
 
+from .net import resolve as _resolve_nets
+
 _IDENT = re.compile(r"[^0-9a-zA-Z_]")
+
+#: The compiled ``block`` of the programs of this session, by source text.
+#: A program is self-contained: every state, parameter and noise sample
+#: is an ARGUMENT, so two programs with the same source are the same code
+#: and the second one needs no compilation. That is the case for the K runs
+#: of ``runSpectrum()`` and for a step over a parameter that is only an
+#: argument. A program with another source misses and compiles. The cache
+#: keeps the last few programs, so a session that changes its system does
+#: not hold them all.
+_COMPILED = {}
+_COMPILED_MAX = 8
 
 
 def _ident(name):
@@ -158,19 +171,63 @@ class Program:
                 raise ValueError("%s drives the reference clock but is not "
                                  "in the tick program" % fn.name)
             self.clock_var = self._var(fn, out)
+        # the signal that gives the timing error of a domain
+        # (System.drive_error, Specs 18.13): its variable per domain. The
+        # error is read where a block asks for it, so there is nothing to
+        # emit for a domain whose blocks do not.
+        self.error_var = {}
+        for domain, (fn, out) in system.clock_errors.items():
+            if fn not in self.functions:
+                raise ValueError("%s drives the timing error of clock domain "
+                                 "%s but is not in the tick program"
+                                 % (fn.name, domain))
+            self.error_var[domain] = self._var(fn, out)
+        # the domains whose timing error is counted against the bound of
+        # Specs 18.3, in the order of the counter array terr (18.3.1): two
+        # slots each, the number of ticks on which |e| >= T/2 and the
+        # largest |e|/T seen. Empty without an error signal, and then the
+        # program holds no count at all.
+        self.error_domains = [(d, system.clocks.period(d))
+                              for d in sorted(self.error_var)]
+        # the signals that carry a SLOPE (Specs 18.12.5): resolved from
+        # the system before anything is generated, so the program is built
+        # against resolved nets whoever builds it. With none, every line
+        # below is the line of today.
+        _resolve_nets(system, schedule.global_order)
+        # an output that drives nothing and is not stored has no net
+        self.slopes = [so for so in self.signals
+                       if so in system.nets and system.nets[so].slope]
+        self.slope_index = {so: j for j, so in enumerate(self.slopes)}
+        self.slope_names = {}    # fn -> name of its slope kernel
         self.kernel_names = {}   # fn -> (k_out name, k_upd name | None)
+        self.input_names = {}    # rate converter -> name of its input kernel
         self.retime_names = {}   # fn -> name of its retime kernel (Specs 15.3)
+        # fn -> its update kernel takes the timing errors of its inputs
+        # (Specs 18.7.2). False for a block whose inputs carry no error
+        # and which has a kernel pair without the correction: it then runs
+        # the program of a version that never had the pin (13.10.c)
+        self.takes_input_error = {}
         self.ksrc = KernelSource()
         for fn in self.functions:
             ks = getattr(fn, "kernels", None)
             if ks is None:
                 continue
+            self.takes_input_error[fn] = fn.uses_input_error
+            if (fn.uses_input_error and not self._input_error_live(fn)
+                    and fn.kernels_no_input_error is not None):
+                ks = fn.kernels_no_input_error
+                self.takes_input_error[fn] = False
             names = [self.ksrc.add(k) for k in ks]
             self.kernel_names[fn] = (names[0], names[1] if len(names) > 1
                                      else None)
+            ik = getattr(fn, "input_kernel", None)
+            if ik is not None:
+                self.input_names[fn] = self.ksrc.add(ik)
             rt = getattr(fn, "retime", None)
             if rt is not None:
                 self.retime_names[fn] = self.ksrc.add(rt)
+            if any((fn, out) in self.slope_index for out in fn.outputs):
+                self.slope_names[fn] = self.ksrc.add(fn.slope_kernel)
         self.patterns, self.pattern_of_tick = self._patterns()
         self.args = self._arguments()
         self.source = self._generate()
@@ -210,13 +267,118 @@ class Program:
     def _var(self, fn, out):
         return "v_%s_%s" % (self.fname[fn], out)
 
+    def _dvar(self, fn, out):
+        return "d_%s_%s" % (self.fname[fn], out)
+
     def _input_expr(self, fn, inp):
         """Source of the value of input *inp* of *fn*: the signal that
-        drives it, or its present value when nothing does."""
+        drives it, or its present value when nothing does.
+
+        A clocked function whose clock has a timing error reads its
+        inputs at t + e (Specs 18.7). Where the signal carries a slope,
+        the value read is y + e y'; where it does not, there is nothing
+        between the ticks to interpolate and the number of the tick is
+        read as it is (Specs 18.7, 13.3.c).
+        """
         src = self.wire_in.get((fn, inp))
-        if src is not None:
-            return self._var(*src)
-        return _literal(getattr(fn, inp))
+        if src is None:
+            return _literal(getattr(fn, inp))
+        var = self._var(*src)
+        if src in self.slope_index:
+            e = self.error_var.get(self.system.read_error(fn))
+            if e is not None:
+                return "(%s + %s * %s)" % (var, e, self._dvar(*src))
+        return var
+
+    def _input_error_live(self, fn):
+        """True when a timing error reaches ANY input of *fn*: one of its
+        input error expressions is a signal and not the literal 0.0."""
+        return any(self._input_error_expr(fn, i) != "0.0" for i in fn.inputs)
+
+    def _input_error_expr(self, fn, inp):
+        """The timing error of the domain that DRIVES input *inp* of *fn*
+        (Specs 18.5, 18.7.2): where inside the interval the value on that
+        input changed. 0.0 when nothing drives the input, when its domain
+        has no error, or when several domains feed it through an
+        algebraic function, where there is no one instant to name."""
+        src = self.wire_in.get((fn, inp))
+        if src is None:
+            return "0.0"
+        net = self.system.nets.get(src)
+        if net is None or len(net.rate) != 1:
+            return "0.0"
+        return self.error_var.get(net.rate[0], "0.0")
+
+    def _slope_expr(self, fn, inp):
+        """The slope of the signal on input *inp* of *fn*: its variable,
+        or 0.0 where the signal carries none."""
+        src = self.wire_in.get((fn, inp))
+        if src is not None and src in self.slope_index:
+            return self._dvar(*src)
+        return "0.0"
+
+    def _error_expr(self, fn):
+        """Source of the timing error of the clock of *fn*: the variable
+        of the signal that drives it, or 0.0 when nothing does (Specs
+        18.13). The value is passed on as the signal gives it, and the
+        bound |e| < T/2 of Specs 18.3 is not tested here: a compare per
+        BLOCK per tick was considered and REJECTED, as it was for the
+        changed tick duration of Specs 15.3. The bound is counted once
+        per domain per tick instead (``_count_errors``, Specs 18.3.1)."""
+        return self.error_var.get(self.system.read_error(fn), "0.0")
+
+    def _count_errors(self):
+        """Lines that count the ticks on which a domain's timing error
+        leaves the bound |e| < T/2 of Specs 18.3, one domain per two
+        slots of ``terr`` (Specs 18.3.1): the count and the largest
+        |e|/T. T is the period of the domain in THIS tick, its period in
+        master ticks times the duration dt of the tick, so with a driven
+        clock the bound follows the frequency (Specs 15.1.2). THE PERIOD
+        AT THE START OF THE RUN was the first wording and was REPLACED
+        (2026-12-01): a clock whose frequency rises during the run gets
+        shorter periods, and a bound from the start of the run would
+        miss exactly the violations the count exists to find.
+
+        The lines go at the END of the tick, after every block has
+        fired, so the value counted is the one the readers of the tick
+        saw. The error is NOT clipped: a clipped error is not the error
+        the diagram specifies (Specs 18.3.1).
+
+        The count is per domain and not per reading block, which is what
+        was REJECTED in ``_error_expr``. Without an error signal the list
+        is empty and no line is emitted."""
+        L = []
+        for i, (domain, m) in enumerate(self.error_domains):
+            var = self.error_var[domain]
+            pad = "        "
+            if m > 1:
+                L.append("%sif t %% %d == %d:"
+                         % (pad, m, self.system.clocks.phase(domain) % m))
+                pad += "    "
+            L.append("%sh_e = %s * dt" % (pad, _literal(0.5 * m)))
+            L.append("%sif %s >= h_e or %s <= -h_e:" % (pad, var, var))
+            L.append("%s    terr[%d] += 1.0" % (pad, 2 * i))
+            L.append("%s    r_e = abs(%s) / (h_e + h_e)" % (pad, var))
+            L.append("%s    if r_e > terr[%d]:" % (pad, 2 * i + 1))
+            L.append("%s        terr[%d] = r_e" % (pad, 2 * i + 1))
+        return L
+
+    def error_counts(self, terr):
+        """``{domain: (ticks, largest |e|/T)}`` read from the counter
+        array *terr* the program filled, for the domains that left the
+        bound of Specs 18.3 at least once. The layout of the array is
+        the program's (``_count_errors``), so it is read here."""
+        out = {}
+        for i, (domain, _m) in enumerate(self.error_domains):
+            if terr[2 * i]:
+                out[domain] = (int(terr[2 * i]), float(terr[2 * i + 1]))
+        return out
+
+    def error_array(self):
+        """A counter array for a run of this program (``error_counts``
+        reads it back). Never empty: numba types an empty array
+        badly, and a program without an error signal never indexes it."""
+        return np.zeros(2 * max(1, len(self.error_domains)))
 
     def _wrap(self, fn, out, var):
         dt = fn.dtype(out)
@@ -234,7 +396,10 @@ class Program:
         lines = []
         if fn in self.kernel_names:
             k_out, _ = self.kernel_names[fn]
-            call = (["tm"] if fn.uses_time else []) + list(ins)
+            call = (["tm"] if fn.uses_time else [])
+            if fn.uses_clock_error:
+                call.append(self._error_expr(fn))
+            call += list(ins)
             if fn.kind == "clocked":
                 call.append("s_" + f)
             call += ["p%d_%s" % (i, f)
@@ -245,6 +410,8 @@ class Program:
             o = "o_" + f
             if fn.uses_time:
                 lines.append("%s.time = tm" % o)
+            if fn.uses_clock_error:
+                lines.append("%s.clock_error = %s" % (o, self._error_expr(fn)))
             for inp, expr in zip(fn.inputs, ins):
                 lines.append("%s.%s = %s" % (o, inp, expr))
             lines.append("%s.output()" % o)
@@ -252,7 +419,46 @@ class Program:
                 lines.append("%s = %s.%s" % (var, o, out))
         for out, var in zip(fn.outputs, outs):
             lines += self._wrap(fn, out, var)
+        lines += self._fire_slope(fn, ins)
         return lines
+
+    def _fire_slope(self, fn, ins):
+        """Lines of the slope call of *fn*, for the outputs whose slope a
+        reader needs (Specs 18.7.1). Empty for every other function, so a
+        diagram without a timing error gets the program of today."""
+        k = self.slope_names.get(fn)
+        if k is None:
+            return []
+        f = self.fname[fn]
+        call = (["tm"] if fn.uses_time else [])
+        if fn.uses_clock_error:
+            call.append(self._error_expr(fn))
+        call += list(ins)
+        call += [self._slope_expr(fn, i) for i in fn.inputs]
+        if fn.kind == "clocked":
+            call.append("s_" + f)
+        call += ["p%d_%s" % (i, f)
+                 for i in range(len(getattr(fn, "params", ())))]
+        lhs = ", ".join(self._dvar(fn, o) for o in fn.slope_outputs
+                        or fn.outputs)
+        return ["%s = %s(%s)" % (lhs, k, ", ".join(call))]
+
+    def _take_input(self, fn):
+        """Lines of the call of the input part of rate converter *fn*
+        (Specs 19.5): its input kernel with the input values, the state
+        and the parameters. A converter takes the value of its input as
+        it is: the timing error of a clock (Specs 18.7) does not apply
+        to it."""
+        f = self.fname[fn]
+        call = []
+        for inp in fn.inputs:
+            src = self.wire_in.get((fn, inp))
+            call.append(_literal(getattr(fn, inp)) if src is None
+                        else self._var(*src))
+        call.append("s_" + f)
+        call += ["p%d_%s" % (i, f)
+                 for i in range(len(getattr(fn, "params", ())))]
+        return ["%s(%s)" % (self.input_names[fn], ", ".join(call))]
 
     def _update(self, fn):
         f = self.fname[fn]
@@ -261,7 +467,11 @@ class Program:
             if k_upd is None:
                 return []
             call = (["tm"] if fn.uses_time else [])
+            if fn.uses_clock_error:
+                call.append(self._error_expr(fn))
             call += [self._input_expr(fn, i) for i in fn.inputs]
+            if self.takes_input_error[fn]:
+                call += [self._input_error_expr(fn, i) for i in fn.inputs]
             call += [self._var(fn, o) for o in fn.outputs]
             call.append("s_" + f)
             call += ["p%d_%s" % (i, f)
@@ -270,8 +480,11 @@ class Program:
         # a method reads its inputs as attributes: give it the values of
         # this tick, which may have been computed after its output()
         o = "o_" + f
-        lines = ["%s.%s = %s" % (o, inp, self._input_expr(fn, inp))
-                 for inp in fn.inputs]
+        lines = []
+        if fn.uses_clock_error:
+            lines.append("%s.clock_error = %s" % (o, self._error_expr(fn)))
+        lines += ["%s.%s = %s" % (o, inp, self._input_expr(fn, inp))
+                  for inp in fn.inputs]
         return lines + ["%s.update()" % o]
 
     def _store(self, fn, out):
@@ -289,7 +502,7 @@ class Program:
         L.append("")
         L.append("HP = %d" % hp)
         L.append("")
-        fixed = ["n", "t0", "prog", "clk", "held", "cnt", "pat", "tbuf"]
+        fixed = ["n", "t0", "prog", "clk", "held", "cnt", "pat", "tbuf", "terr"]
         names = fixed + [name for name, _ in self.args]
         L.append("def block(%s):" % ", ".join(names))
         L.append("    # signals held between blocks")
@@ -302,6 +515,9 @@ class Program:
         # physical time (Specs 15.2): tm at the start of the tick, dt the
         # duration of the last tick, Ts the nominal master tick, t_end
         # where the run stops by time (inf for a run by ticks)
+        for j, (fn, out) in enumerate(self.slopes):
+            L.append("    %s = held[%d]"
+                     % (self._dvar(fn, out), len(self.signals) + j))
         L.append("    tm = clk[0]")
         L.append("    dt = clk[1]")
         L.append("    Ts = clk[2]")
@@ -311,18 +527,24 @@ class Program:
         L.append("    while t < end:")
         L.append("        tbuf[t - t0] = tm")
         L.append("        k = pat[t % HP]")
-        # the duration of this tick: 1/f from the clock's source, the value
+        # the duration of this tick from the clock's source, the value
         # computed in this tick (Specs 15.1), known once every block has
         # fired and before the states move on, so that a non-stationary
         # filter steps over the duration of THIS tick (Specs 15.3: the
-        # retime, one branch per tick for all of them)
+        # retime, one branch per tick for all of them).
+        # The signal is the frequency of the REFERENCE clock, and a master
+        # tick is 1/(f * master_ratio), the ratio of the tree. "dt = 1/f"
+        # was the line until 2026-12-01 and was WRONG for every tree whose
+        # master tick is not the reference tick: a 1 MHz reference with one
+        # domain at 250 kHz gave a 1 us step on a 4 us tick.
         clock = []
         if self.clock_var is not None:
+            per_ref = 1.0 / float(self.system.clocks.master_ratio)
             clock.append("f = %s" % self.clock_var)
             clock.append("if f <= 0.0:")
             clock.append("    raise ValueError('the frequency of the "
                          "reference clock is not positive')")
-            clock.append("dt_new = 1.0 / f")
+            clock.append("dt_new = %r / f" % per_ref)
             if self.retime_names:
                 clock.append("if dt_new != dt:")
                 for fn, k_rt in self.retime_names.items():
@@ -335,6 +557,9 @@ class Program:
             L.append("        %s k == %d:" % ("if" if p == 0 else "elif", p))
             body = []
             for fn in outs:
+                if fn.kind == "input":           # input part of a converter
+                    body += self._take_input(fn.fn)
+                    continue
                 body += self._fire(fn)
                 for out in fn.outputs:
                     if (fn, out) in self.stored_index:
@@ -345,6 +570,7 @@ class Program:
             if not body:
                 body = ["pass"]
             L += ["            " + line for line in body]
+        L += self._count_errors()
         # the time of the next tick: accumulated with a driven clock, kept
         # exact as t * Ts with the nominal one
         if self.clock_var is not None:
@@ -362,6 +588,9 @@ class Program:
         L.append("    clk[1] = dt")
         for i, (fn, out) in enumerate(self.signals):
             L.append("    held[%d] = %s" % (i, self._var(fn, out)))
+        for j, (fn, out) in enumerate(self.slopes):
+            L.append("    held[%d] = %s"
+                     % (len(self.signals) + j, self._dvar(fn, out)))
         L.append("    return t")
         L.append("")
         return "\n".join(L)
@@ -370,14 +599,25 @@ class Program:
 
     def build(self, jit):
         """Execute the source and return ``block``; with *jit* True the
-        kernels and ``block`` are compiled with numba first."""
+        kernels and ``block`` are compiled with numba first. A compiled
+        ``block`` is kept by its source and returned again for the same
+        source (see ``_COMPILED``). A program in plain Python is not kept:
+        executing the source costs nothing."""
+        self.compiled_now = False
+        if jit and self.source in _COMPILED:
+            return _COMPILED[self.source]
         ns = {}
         exec(compile(self.source, "<tick program>", "exec"), ns)
-        if jit:
-            import numba
-            for name in self._function_names():
-                ns[name] = numba.njit(cache=False)(ns[name])
-            ns["block"] = numba.njit(cache=False)(ns["block"])
+        if not jit:
+            return ns["block"]
+        self.compiled_now = True          # this run pays for the compilation
+        import numba
+        for name in self._function_names():
+            ns[name] = numba.njit(cache=False)(ns[name])
+        ns["block"] = numba.njit(cache=False)(ns["block"])
+        if len(_COMPILED) >= _COMPILED_MAX:
+            _COMPILED.pop(next(iter(_COMPILED)))     # the oldest one
+        _COMPILED[self.source] = ns["block"]
         return ns["block"]
 
     def _function_names(self):
@@ -406,8 +646,9 @@ class Program:
 
     def held_values(self):
         """The present output values of all functions, as the ``held``
-        array."""
-        held = np.zeros(len(self.signals))
+        array. The slopes of Specs 18.7.1 follow the values, and start at
+        zero: a slope is computed in the tick it is read in."""
+        held = np.zeros(len(self.signals) + len(self.slopes))
         for i, (fn, out) in enumerate(self.signals):
             held[i] = float(getattr(fn, out))
         return held

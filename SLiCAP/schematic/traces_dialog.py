@@ -68,8 +68,9 @@ from .value_fields import watch, all_valid, is_number, is_latex_safe, mark_item,
 from .sizing import name_width, cap_chars, chars, scroll_body, fit_to_screen
 # The results of a file and how they combine live in trace_sources.
 from .trace_sources import (file_sources, statement, dataset_call, read_data,
+                            data_file_statements,
                             names_in, SYSTEM_X, NGSPICE, SYSTEM, SLICAP,
-                            FILTER, DATA_KINDS)
+                            FILTER, DATASET, DATA_KINDS, RUN_KINDS)
 
 from SLiCAP.SLiCAPtraces import (goal_names, function_names, reduces,
                                  units_of, automatic_color)
@@ -204,7 +205,7 @@ class TracesDialog(QDialog):
             self._section = {}
         # every result of the file a trace may use (phase 9): the "Analysis
         # result" choice of ONE result was REPLACED (Anton, 2026-11-25)
-        self._sources = file_sources(calls, self._section)
+        self._sources = file_sources(calls, self._section, csv_dir or "")
 
         frame, outer, self._scroll = scroll_body(self)
         from .doc_link import help_label
@@ -315,7 +316,7 @@ class TracesDialog(QDialog):
         names_buttons.addStretch(1)
         outer.addWidget(self._names_buttons)
         # the table is for simulator vectors: shown when a run has them
-        has_runs = any(s.kind in DATA_KINDS for s in self._sources.values())
+        has_runs = any(s.kind in RUN_KINDS for s in self._sources.values())
         for widget in (self._names_label, self._names_table, self._names_buttons):
             widget.setVisible(has_runs)
 
@@ -768,7 +769,7 @@ class TracesDialog(QDialog):
 
     def _runs(self) -> list:
         """The results whose signals may need a Python name: the runs."""
-        return [n for n, s in self._sources.items() if s.kind in DATA_KINDS]
+        return [n for n, s in self._sources.items() if s.kind in RUN_KINDS]
 
     def _add_name_row(self, result: str = "", python_name: str = "",
                       vector: str = ""):
@@ -1037,8 +1038,11 @@ class TracesDialog(QDialog):
                 for domain, signals in source.domains.items():
                     groups.append(("{0} ({1})".format(name, domain),
                                    [(s, (name, s)) for s in signals]))
-            elif source.kind in (SLICAP, FILTER):
-                groups.append((name, [(s, (name, s)) for s in source.signals]))
+            elif source.kind in (SLICAP, FILTER, DATASET):
+                # a data file not read yet shows where it comes from
+                title = ("{0}   [csv/{1}]".format(name, source.file)
+                         if source.file and source.entry is None else name)
+                groups.append((title, [(s, (name, s)) for s in source.signals]))
             else:
                 expressions.append((name, (name, None)))
         if expressions:
@@ -1453,4 +1457,8 @@ class TracesDialog(QDialog):
         if var and any("params=" in d and var in d for d in data_texts) and not re.search(
                 r"^\s*" + re.escape(var) + r"\s*=", self._existing_text, re.M):
             statements.insert(0, f"{var} = sl.csv2specs({quoted(self._spec_file)})")
+        # a data file of csv/ that a statement uses is read once, before its
+        # first reader, as the spec file above (CSVDATA.md D.3)
+        used = [n for st in self._statements() for n in st.used]
+        statements[:0] = data_file_statements(self._sources, used, self._taken)
         return "\n".join(statements)

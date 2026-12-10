@@ -203,6 +203,11 @@ class WireItem(QGraphicsPathItem):
         self.net_name: str | None = None
         self.display_name: bool = False
         self.label_offset: QPointF = QPointF(0.0, -_NET_LABEL_OFFSET)
+        # the net's LABEL (Specs 18.12.1): free text for plotting, which
+        # the run script hands to the net object and the result puts on
+        # the trace. NOT the net-name label on the canvas: that is
+        # display_name, the toggle of the name shown here
+        self.plot_label: str = ""
         self.net_locked: bool = False          # True when name is imposed by a port
         self._user_net_name: str | None = None # name saved before port override
         self._net_label: _NetLabel | None = None

@@ -19,6 +19,8 @@ _logfile = None                  # currently open log file object, or None
 _log_path: "Path | None" = None  # its path, or None when logging to terminal only
 _opened: set = set()             # log paths already opened in this session
 _installed = False
+CRASH_LOG = "crash.log"          # in ~/SLiCAP: the report of a crash inside Qt
+_crash_file = None               # kept open for the life of the process
 
 
 class _Tee:
@@ -55,6 +57,40 @@ class _Tee:
 
     def fileno(self):
         return self._stream.fileno()
+
+
+def enable_crash_report():
+    """Let ``faulthandler`` write the report of a crash to
+    ``~/SLiCAP/crash.log``. Returns the path, or None when the file cannot
+    be opened.
+
+    A crash inside Qt (a segmentation fault) kills the process without a
+    Python traceback. ``faulthandler`` then writes the Python frames of
+    every thread, at that moment, to the file given here. Its default is
+    stderr, and a GUI started from a launcher has no terminal, so the
+    report was lost (Anton, 2026-12-10: a crash while editing a system
+    schematic left nothing to go on). The file is APPENDED to, with a
+    header per start, so the report is still there after the next start.
+    ``faulthandler`` writes to the file descriptor, not through the tee of
+    this module, so the report is in this file and not in ``txt/``.
+    A report on the terminal as well was considered and REJECTED
+    (2026-12-10): ``faulthandler`` takes one file, and one place to look
+    is simpler."""
+    global _crash_file
+    import faulthandler
+    folder = Path.home() / "SLiCAP"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        path = folder / CRASH_LOG
+        _crash_file = open(path, "a", encoding="utf-8")
+        _crash_file.write("\n===== SLiCAP start %s =====\n"
+                          % datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
+        _crash_file.flush()
+        faulthandler.enable(file=_crash_file, all_threads=True)
+    except OSError:
+        faulthandler.enable()            # the old behaviour: stderr
+        return None
+    return path
 
 
 def install() -> None:

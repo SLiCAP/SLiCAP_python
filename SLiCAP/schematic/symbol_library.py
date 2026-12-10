@@ -16,7 +16,8 @@ SLiCAP Python package's model tables:
        data-lines="..."                    the instruction lines of a filter block (free text)
        data-description="..."              shown in Place / Properties dialogs
        data-info="https://..."             clickable help/datasheet link
-       data-show-pinnames="true">          draw node names on canvas (block symbols)
+       data-show-pinnames="true">          draw node names on canvas (block symbols);
+                                           a space-separated pin list draws those only
         ...artwork...
         <circle cx="0" cy="-20" r="0.5" class="node" data-node="outp"/>
         <circle cx="0" cy="20"  r="0.5" class="node" data-node="outn"/>
@@ -299,12 +300,39 @@ def _migrate_stimuli_params(g_element) -> None:
     g_element.set("data-params", "; ".join(keep))
 
 
+def parse_show_pinnames(value):
+    """``data-show-pinnames`` -> ``(draw, only)``: whether the editor
+    draws the pin names of this symbol, and which pins it draws, ``None``
+    for all of them.
+
+    "true", "1" or "yes" draws every pin name. That is a generated block
+    box, whose shape carries no pin meaning. A space-separated list of
+    pin names draws those only: a hand-drawn symbol whose artwork names
+    its pins already, except for two inputs on one side that it cannot
+    tell apart (the clock symbols of the system dialect, Specs 15.1).
+    Empty or "false" draws none.
+
+    DRAWING EVERY PIN NAME OF THE CLOCK SYMBOLS was tried and REVERTED
+    on 2026-12-01 (Anton: "the alignment of f and te is not as with
+    other symbols"). The names of a 40 x 30 box take x -14 to 14 on the
+    row of f and clk, which leaves no room for the clock waveform, and
+    the waveform is what says the block is a clock.
+    """
+    text = str(value or "").strip()
+    if not text or text.lower() == "false":
+        return False, None
+    if text.lower() in ("true", "1", "yes"):
+        return True, None
+    return True, tuple(text.split())
+
+
 class Symbol:
     """All metadata + render SVG for a single library symbol."""
 
     __slots__ = ("name", "prefix", "nodes", "pins", "pin_types", "pin_dirs", "model",
                  "model_show", "params", "param_defaults", "param_display", "name_params",
-                 "is_design", "schematic", "refs", "description", "info", "show_pinnames", "pin_box",
+                 "is_design", "schematic", "refs", "description", "info",
+                 "show_pinnames", "pinnames_shown", "pin_box",
                  "select_box", "svg", "g_xml")
 
     def __init__(self, g_element, source: str):
@@ -346,12 +374,10 @@ class Symbol:
         self.schematic = g_element.get("data-schematic", "")
         self.description = g_element.get("data-description", "")
         self.info        = g_element.get("data-info", "")
-        # Whether to draw the SLiCAP node names on the canvas.  Block symbols
-        # (auto-generated subcircuit boxes) set this true because their shape
-        # carries no pin meaning; hand-drawn symbols leave it unset (false), as
-        # their artwork already identifies each pin.
-        self.show_pinnames = (g_element.get("data-show-pinnames", "")
-                              .strip().lower() in ("true", "1", "yes"))
+        # Whether to draw the SLiCAP node names on the canvas, and which of
+        # them (parse_show_pinnames).
+        self.show_pinnames, self.pinnames_shown = parse_show_pinnames(
+            g_element.get("data-show-pinnames", ""))
         # The outline of a generated box, (x, y, width, height) of its first
         # <rect> (subcircuit.box_symbol_svg): the side of each pin name
         # follows from it (component_item.pin_sides). None for a symbol
