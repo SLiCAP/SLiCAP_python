@@ -1,3 +1,5 @@
+<img src="https://raw.githubusercontent.com/SLiCAP/SLiCAP_python/main/SLiCAP_logo.png" alt="SLiCAP logo" width="150">
+
 # SLiCAP — more than symbolic SPICE
 
 **Analog design is complex.**\
