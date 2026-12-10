@@ -85,6 +85,10 @@ _RESULT_ATTRS = ["laplace", "numer", "denom", "poles", "zeros", "DCvalue",
 _SELF_DESCRIBING = "design_data_attrs"
 
 
+# dataType of a pole-zero analysis (doPoles, doZeros, doPZ) -> viewer heading
+_PZ_TYPES = {"poles": "Poles", "zeros": "Zeros", "pz": "Poles and zeros"}
+
+
 def _is_numbers(value) -> bool:
     """A non-empty list or tuple of plain real numbers (no bool)."""
     import numpy as np
@@ -211,6 +215,37 @@ def _sympy_preview(expr) -> dict:
             "symbols": symbols}
 
 
+def _pz_preview(result, data_type: str) -> dict:
+    """The pole-zero table of the report (LaTeXformatter.pz), and the text of
+    listPZ() for a viewer without LaTeX. *data_type* selects what is listed:
+    "poles", "zeros" or "pz" (both).  Parameter stepping is not supported by
+    either formatter."""
+    from copy import copy
+    from SLiCAP.SLiCAPlatex import LaTeXformatter
+    from SLiCAP.SLiCAPtxt import TXTformatter
+    selection = copy(result)
+    selection.dataType = data_type
+    if data_type == "poles":
+        selection.zeros = []
+    if data_type == "zeros":
+        selection.poles = []
+    try:
+        # color=None: no preamble colour definitions needed, as for circuits
+        latex = str(LaTeXformatter().pz(selection, color=None))
+    except Exception:                      # a table must never kill a run
+        latex = ""
+    try:
+        text = str(TXTformatter().pz(selection)).strip()
+    except Exception as exc:
+        text = str(exc)[:200]
+    if len(latex) > 200_000:
+        latex = ""
+    title = _PZ_TYPES[data_type]
+    return {"latex": latex, "pprint": text[:20000],
+            "sections": [{"title": title, "latex": latex,
+                          "text": text[:20000]}]}
+
+
 def _preview(value, kind: str) -> dict:
     """Kind-specific preview data for the manifest; must stay JSON-safe."""
     import sympy as sp
@@ -230,6 +265,8 @@ def _preview(value, kind: str) -> dict:
             # expandable children: all non-empty return-value attributes
             # (Anton, 2026-07-12 — poles/zeros/DCvalue etc. of a doPZ)
             out["attributes"] = _attr_entries(value)
+            if out.get("dataType") in _PZ_TYPES and not out["step"]:
+                out.update(_pz_preview(value, out["dataType"]))
             return out
         if kind == "circuit":
             return _circuit_preview(value)
@@ -641,6 +678,11 @@ def _attr_entries(result) -> list[dict]:
         kind = classify(v)
         entry = {"name": attr, "kind": kind, "class": _class_name(v)}
         entry.update(_preview(v, kind))
+        # the poles and zeros of a pole-zero analysis: the same table as the
+        # result itself, for this list only
+        if (attr in ("poles", "zeros") and data_type in _PZ_TYPES
+                and not getattr(result, "step", False)):
+            entry.update(_pz_preview(result, attr))
         out.append(entry)
     return out
 

@@ -643,6 +643,16 @@ Bug fixes
    The ``stopped`` and ``ended`` of a system run were affected. A
    logical value is now recorded as the word True or False.
 
+#. **Poles and zeros in the Design data.** The poles and zeros of
+   ``doPoles()``, ``doZeros()`` and ``doPZ()`` were shown as plain text, and
+   only the first six of them. The viewer now shows the pole-zero table of
+   the LaTeX formatter. Without LaTeX it shows the text of ``listPZ()``.
+   Run the instruction file again to update an existing project.
+
+#. **listPZ() with symbolic poles and zeros.** ``listPZ()`` and the
+   pole-zero snippet of the text formatter stopped with a TypeError on
+   symbolic poles or zeros. Now they are pretty-printed.
+
 SLiCAP version 6.4 release notes
 ================================
 

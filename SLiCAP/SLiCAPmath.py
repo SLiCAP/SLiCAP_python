@@ -3488,9 +3488,33 @@ def listStateSpace(ssResult):
     return
 
 
+def _isSymbolic(roots):
+    """
+    True if at least one of the poles or zeros has a free symbol.
+    """
+    for root in roots:
+        if len(getattr(root, 'free_symbols', ())) != 0:
+            return True
+    return False
+
+def _printSymbolicRoots(roots, prefix):
+    """
+    Pretty-prints symbolic poles (prefix 'p') or zeros (prefix 'z').
+    """
+    unit = 'Hz' if ini.hz else 'rad/s'
+    number = 0
+    for root in roots:
+        number += 1
+        if ini.hz:
+            root = root/2/sp.pi
+        print('{:}_{:} [{:}]:\n'.format(prefix, number, unit))
+        print(sp.pretty(roundN(root), use_unicode=False))
+        print()
+
 def listPZ(pzResult):
     """
-    Prints lists with numeric poles and zeros.
+    Prints lists with poles and zeros. Numeric poles and zeros are printed as
+    a table, symbolic ones are pretty-printed.
 
     :param pzResult: SLiCAP execution results of pole-zero analysis.
     :type pzResult: SLiCAPinstruction.instruction
@@ -3502,62 +3526,72 @@ def listPZ(pzResult):
         # Parameter stepping is not supported
         try:
             DCvalue = sp.simplify(pzResult.DCvalue)
-            print('DC value of {:}: {:8.2e}'.format(
-                pzResult.gainType, float(DCvalue)))
+            if len(getattr(DCvalue, 'free_symbols', ())) != 0:
+                print('DC value of {:}:\n'.format(pzResult.gainType))
+                print(sp.pretty(roundN(DCvalue), use_unicode=False))
+            else:
+                print('DC value of {:}: {:8.2e}'.format(
+                    pzResult.gainType, float(DCvalue)))
         except:
             pass
         if pzResult.dataType == 'poles' or pzResult.dataType == 'pz':
             if len(pzResult.poles) != 0:
                 print('\nPoles of ' + pzResult.gainType + ':\n')
-                poles = pzResult.poles
-                if ini.hz:
-                    print(" {:2} {:15} {:15} {:15} {:9}".format(
-                        'n', 'Real part [Hz]', 'Imag part [Hz]', 'Frequency [Hz]', '   Q [-]'))
+                if _isSymbolic(pzResult.poles):
+                    _printSymbolicRoots(pzResult.poles, 'p')
                 else:
-                    print(" {:2} {:15} {:15} {:15} {:9}".format(
-                        'n', 'Real   [rad/s]', 'Imag   [rad/s]', 'Freq.  [rad/s]', '   Q [-]'))
-                print("--  --------------  --------------  --------------  --------")
-                for i in range(len(poles)):
-                    pole = poles[i]
+                    poles = pzResult.poles
                     if ini.hz:
-                        pole = pole/2/np.pi
-                    realPart  = np.real(pole)
-                    imagPart  = np.imag(pole)
-                    frequency = np.abs(pole)
-                    if imagPart != 0:
-                        Q = np.abs(frequency/2/realPart)
-                        print("{:2} {:15.2e} {:15.2e} {:15.2e} {:9.2e}".format(
-                            i, float(realPart), float(imagPart), float(frequency), Q))
+                        print(" {:2} {:15} {:15} {:15} {:9}".format(
+                            'n', 'Real part [Hz]', 'Imag part [Hz]', 'Frequency [Hz]', '   Q [-]'))
                     else:
-                        print("{:2} {:15.2e} {:15.2e} {:15.2e}".format(
-                            i, float(realPart), 0.0, float(frequency)))
+                        print(" {:2} {:15} {:15} {:15} {:9}".format(
+                            'n', 'Real   [rad/s]', 'Imag   [rad/s]', 'Freq.  [rad/s]', '   Q [-]'))
+                    print("--  --------------  --------------  --------------  --------")
+                    for i in range(len(poles)):
+                        pole = poles[i]
+                        if ini.hz:
+                            pole = pole/2/np.pi
+                        realPart  = np.real(pole)
+                        imagPart  = np.imag(pole)
+                        frequency = np.abs(pole)
+                        if imagPart != 0:
+                            Q = np.abs(frequency/2/realPart)
+                            print("{:2} {:15.2e} {:15.2e} {:15.2e} {:9.2e}".format(
+                                i, float(realPart), float(imagPart), float(frequency), Q))
+                        else:
+                            print("{:2} {:15.2e} {:15.2e} {:15.2e}".format(
+                                i, float(realPart), 0.0, float(frequency)))
             else:
                 print('\nFound no poles.')
         if pzResult.dataType == 'zeros' or pzResult.dataType == 'pz':
             if len(pzResult.zeros) != 0:
                 print('\nZeros of ' + pzResult.gainType + ':\n')
-                zeros = pzResult.zeros
-                if ini.hz:
-                    print(" {:2} {:15} {:15} {:15} {:9}".format(
-                        'n', 'Real part [Hz]', 'Imag part [Hz]', 'Frequency [Hz]', '   Q [-]'))
+                if _isSymbolic(pzResult.zeros):
+                    _printSymbolicRoots(pzResult.zeros, 'z')
                 else:
-                    print(" {:2} {:15} {:15} {:15} {:9}".format(
-                        'n', 'Real   [rad/s]', 'Imag   [rad/s]', 'Freq.  [rad/s]', '   Q [-]'))
-                print("--  --------------  --------------  --------------  --------")
-                for i in range(len(zeros)):
-                    zero = zeros[i]
+                    zeros = pzResult.zeros
                     if ini.hz:
-                        zero = zero/2/np.pi
-                    realPart  = np.real(zero)
-                    imagPart  = np.imag(zero)
-                    frequency = np.abs(zero)
-                    if imagPart != 0:
-                        Q = np.abs(frequency/2/realPart)
-                        print("{:2} {:15.2e} {:15.2e} {:15.2e} {:9.2e}".format(
-                            i, float(realPart), float(imagPart), float(frequency), Q))
+                        print(" {:2} {:15} {:15} {:15} {:9}".format(
+                            'n', 'Real part [Hz]', 'Imag part [Hz]', 'Frequency [Hz]', '   Q [-]'))
                     else:
-                        print("{:2} {:15.2e} {:15.2e} {:15.2e}".format(
-                            i, float(realPart), 0.0, float(frequency)))
+                        print(" {:2} {:15} {:15} {:15} {:9}".format(
+                            'n', 'Real   [rad/s]', 'Imag   [rad/s]', 'Freq.  [rad/s]', '   Q [-]'))
+                    print("--  --------------  --------------  --------------  --------")
+                    for i in range(len(zeros)):
+                        zero = zeros[i]
+                        if ini.hz:
+                            zero = zero/2/np.pi
+                        realPart  = np.real(zero)
+                        imagPart  = np.imag(zero)
+                        frequency = np.abs(zero)
+                        if imagPart != 0:
+                            Q = np.abs(frequency/2/realPart)
+                            print("{:2} {:15.2e} {:15.2e} {:15.2e} {:9.2e}".format(
+                                i, float(realPart), float(imagPart), float(frequency), Q))
+                        else:
+                            print("{:2} {:15.2e} {:15.2e} {:15.2e}".format(
+                                i, float(realPart), 0.0, float(frequency)))
             else:
                 print('\nFound no zeros.')
     else:
