@@ -882,6 +882,14 @@ def section_name(source_file, project_root=None) -> str:
     return Path(os.path.relpath(Path(source_file).resolve(), root)).as_posix()
 
 
+def _finish_runs() -> None:
+    """The manifest records results: runs that a worker is still making are
+    waited for first."""
+    parallel = sys.modules.get("SLiCAP.SLiCAPparallel")
+    if parallel is not None:
+        parallel.finish_all()
+
+
 def write_manifest(namespace: dict, source_name: str,
                    results_dir=None, source_dir=None) -> Path:
     """Merge one file's section into the project manifest.
@@ -889,6 +897,7 @@ def write_manifest(namespace: dict, source_name: str,
     *results_dir* and *source_dir* default to the project's results path
     and the current working directory (the project folder).
     """
+    _finish_runs()
     source = Path(source_dir or os.getcwd()) / source_name
     return _store_sections({source_name: _section(namespace, source)},
                            results_dir)
@@ -935,6 +944,7 @@ def write_run_manifest(run_stem: str, results_dir=None,
     was run is the last to finish, so it is the newest section: where two
     files use one name, its value is the one the dialogs offer.
     """
+    _finish_runs()
     root = Path(project_root or os.getcwd()).resolve()
     run_name = run_stem + ".py"
     sections = {}

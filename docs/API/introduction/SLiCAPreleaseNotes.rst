@@ -653,6 +653,37 @@ Bug fixes
    pole-zero snippet of the text formatter stopped with a TypeError on
    symbolic poles or zeros. Now they are pretty-printed.
 
+Version 6.5.2
+-------------
+
+Additions
+~~~~~~~~~
+
+#. **Parallel system runs.** With ``runslots`` larger than 1 in the
+   ``[parallel]`` section of ``SLiCAP.ini``, ``sl.runSystem()`` executes its
+   runs in worker processes, several at the same time. A script does not
+   change. The results are identical to those of serial runs. The default is
+   1, which is serial execution. The page *Parallel runs* describes it.
+   ``sl.runSpectrum()`` gives its averages to the workers in the same way,
+   when the runs are long enough to pay for the start of the workers.
+
+#. **sl.runProject().** It runs a project script in a process of its own and
+   raises an error when the script fails. A parent script can then compile a
+   report.
+
+Speed
+~~~~~
+
+#. **Compiled programs are kept on disk.** The compiled program of a system
+   run is stored in the folder ``SLiCAP/cache`` in your home folder. The next
+   process that runs the same system loads it and does not compile. A changed
+   system has another program, so an old compile is never used.
+
+#. **Filter designs are executed once.** A design script in ``lib/`` was
+   executed again for every ``runSystem()`` and ``makeFilter()`` call. It is
+   now executed again only when a source file of the project has changed.
+   While it runs for a system analysis it writes no HTML pages.
+
 SLiCAP version 6.4 release notes
 ================================
 

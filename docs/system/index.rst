@@ -17,3 +17,4 @@ system-level design and analysis. It is being written.
    filters
    clocks
    pll
+   parallel

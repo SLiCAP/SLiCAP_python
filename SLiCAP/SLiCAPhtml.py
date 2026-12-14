@@ -4,6 +4,7 @@
 SLiCAP module with functions for creating a basic HTML report.
 """
 
+from contextlib import contextmanager
 import sympy as sp
 import SLiCAP.SLiCAPconfigure as ini
 from shutil import copy2
@@ -18,7 +19,25 @@ _LABELTYPES = ['heading', 'data', 'fig', 'eqn', 'analysis']
 def _Label(name, typ, page, text):
     return [typ, page, '"' + text + '"']
 
+_html_off = 0       # > 0 while no HTML is written (no_html)
+
+
+@contextmanager
+def no_html():
+    """No HTML page is made or changed inside this block. Used for a design
+    script that runs for a system analysis (PARALLEL.md 6.a): nobody reads
+    its pages, and several processes would write the same index."""
+    global _html_off
+    _html_off += 1
+    try:
+        yield
+    finally:
+        _html_off -= 1
+
+
 def _addLabel(label, fileName='', caption='', labelType=''):
+    if _html_off:
+        return ''
     if label != '':
         #
         if caption == '':
@@ -130,6 +149,8 @@ def _insertHTML(fileName, htmlInsert):
     # showed italic subscripts).
     from SLiCAP.SLiCAPprotos import upright_subscripts
     htmlInsert = upright_subscripts(htmlInsert)
+    if _html_off:
+        return htmlInsert
     if ini.notebook:
         htmlInsert = HTML(htmlInsert)
     else:
@@ -198,7 +219,7 @@ def htmlPage(pageTitle, index = False, label = ''):
     :rtype: NoneType
     
     """   
-    if not ini.notebook:
+    if not ini.notebook and not _html_off:
         if index == True:
             # The page is a  new index page
             fileName = ini.html_prefix + 'index.html'

@@ -29,6 +29,7 @@ Floating-point library. The fixed-point library comes later.
 """
 
 from math import atan2, sqrt, pi, cos, sin, exp
+import functools
 from pathlib import Path
 
 import numpy as np
@@ -2315,12 +2316,39 @@ class FilterUpdate(Clocked):
             for row in arr]
 
 
-# The designs loaded during ONE run instruction: build() runs the library
-# files, and a stepped run calls build() once per value; the design files
-# are not parameterised from the sheet (Specs 10.4.2), so the circuit
-# analysis of a design is done once per instruction, not once per step
-# (Anton, 2026-11-19: "LRC is checked for every run"). None outside a run.
-_DESIGNS_OF_RUN = None
+#: the designs of the design files that were executed in this process:
+#: ``{path: (signature of the project sources, {name: design})}``. The
+#: design files are not parameterised from the sheet (Specs 10.4.2), so one
+#: execution serves every run and every parameter value.
+_DESIGNS = {}
+
+#: the project folders a design script may read (PARALLEL.md 6.c)
+_SOURCE_FOLDERS = ("sch", "lib", "csv", "cir")
+
+
+def _source_signature():
+    """What a design script may read: the name, time and size of the Python
+    files in the project folder and of the files in its sch, lib, csv and
+    cir folders. Compiled files and caches are not sources, and neither are
+    the netlists that SLiCAP itself writes in cir."""
+    import os
+    root = str(Path.cwd())
+    found = [os.path.join(root, name) for name in os.listdir(root)
+             if name.endswith(".py")]
+    for folder in _SOURCE_FOLDERS:
+        for here, folders, files in os.walk(os.path.join(root, folder)):
+            folders[:] = [f for f in folders
+                          if f != "__pycache__" and not f.endswith(".cache")]
+            found.extend(os.path.join(here, name) for name in files
+                         if not name.endswith((".slicap_cir", ".spice_cir")))
+    signature = []
+    for name in sorted(found):
+        try:
+            status = os.stat(name)
+        except OSError:
+            continue
+        signature.append((name, status.st_mtime_ns, status.st_size))
+    return tuple(signature)
 
 
 def load_designs(files):
@@ -2332,8 +2360,13 @@ def load_designs(files):
     assigned to. Returns ``{name: design}``. The project of the working
     directory is loaded first, as an instruction file's main.py does:
     a design file calls makeCircuit() and doLaplace(). A name two files
-    assign is an error. Within one run instruction the files are run
-    once (``_DESIGNS_OF_RUN``).
+    assign is an error.
+
+    A design file is executed once per process (PARALLEL.md 6.b): its
+    designs are kept, and the file is executed again only when it or a
+    project source file has changed (``_source_signature``). While it runs
+    it writes no HTML pages (6.a). Keeping the designs for one run
+    instruction only (``_DESIGNS_OF_RUN``) was REPLACED (2026-12-11).
 
     This is the loader of the run script. An instruction file makes one
     filter with ``makeFilter()``. A *name* argument for that use, added
@@ -2346,26 +2379,32 @@ def load_designs(files):
     """
     import runpy
     import SLiCAP
-    key = tuple(str(f) for f in files)
-    if _DESIGNS_OF_RUN is not None and key in _DESIGNS_OF_RUN:
-        return dict(_DESIGNS_OF_RUN[key])
-    SLiCAP.loadProject()
+    from SLiCAP.SLiCAPhtml import no_html
     designs, where = {}, {}
     for file in files:
         path = Path.cwd() / str(file)         # the project root, as loadProject() takes it
         if not path.is_file():
             raise FileNotFoundError("library file not found: %s" % file)
-        ns = runpy.run_path(str(path), run_name=path.stem)
-        for name, obj in ns.items():
-            if isinstance(obj, FilterResult) and not name.startswith("_"):
-                if name in designs and where[name] != file:
-                    raise ValueError("the design %s is assigned in %s and in %s"
-                                     % (name, where[name], file))
-                if obj.name is None:
-                    obj.name = name
-                designs[name], where[name] = obj, file
-    if _DESIGNS_OF_RUN is not None:
-        _DESIGNS_OF_RUN[key] = dict(designs)
+        kept = _DESIGNS.get(str(path))
+        if kept is not None and kept[0] == _source_signature():
+            found = kept[1]
+        else:
+            SLiCAP.loadProject()
+            with no_html():
+                ns = runpy.run_path(str(path), run_name=path.stem)
+            found = {name: obj for name, obj in ns.items()
+                     if isinstance(obj, FilterResult)
+                     and not name.startswith("_")}
+            # the signature after the run: a design script may itself write
+            # a file in one of the source folders
+            _DESIGNS[str(path)] = (_source_signature(), found)
+        for name, obj in found.items():
+            if name in designs and where[name] != file:
+                raise ValueError("the design %s is assigned in %s and in %s"
+                                 % (name, where[name], file))
+            if obj.name is None:
+                obj.name = name
+            designs[name], where[name] = obj, file
     return designs
 
 
@@ -2726,9 +2765,15 @@ class SystemResult:
         self.seconds = sum(r.seconds for r in every)             # the loops
         self.compile_seconds = sum(r.compile_seconds for r in every)
         self.total_ticks = sum(r.ticks for r in every)
+        # the processes that made the runs. With more than one, the times of
+        # the loops and of the compiling are sums over the processes, and
+        # *runtime* is the wall-clock time (PARALLEL.md 16.af)
+        self.processes = len({getattr(r, "pid", None) for r in every})
         self.runtime = runtime if runtime is not None else self.seconds + self.compile_seconds
-        # the rest of the instruction: the library files, the builds
-        self.setup_seconds = max(0.0, self.runtime - self.seconds - self.compile_seconds)
+        # the rest of the instruction: the library files, the builds. It is
+        # not defined when the runs overlap
+        self.setup_seconds = (max(0.0, self.runtime - self.seconds - self.compile_seconds)
+                              if self.processes == 1 else 0.0)
         self.stopped = result.stopped
         self.ended = result.ended
         self.state_file = str(result.state_file) if result.state_file else None
@@ -2944,6 +2989,22 @@ class SystemResult:
                 out[domain] = (was[0] + n, max(was[1], worst))
         return out
 
+    def _kernel_text(self, total):
+        """How the runs got their kernels: compiled, loaded from the disk, or
+        taken from an earlier run of this process."""
+        compiled = sum(1 for r in self._every
+                       if r.compile_seconds and not r.compile_cached)
+        loaded = sum(1 for r in self._every if r.compile_cached)
+        parts = []
+        if compiled:
+            parts.append("%d compiled" % compiled)
+        if loaded:
+            parts.append("%d loaded from the cache" % loaded)
+        reused = total - compiled - loaded
+        if reused:
+            parts.append("%d reused" % reused)
+        return "%d runs: %s" % (total, ", ".join(parts))
+
     def report(self, head=None) -> str:
         """The report of the run instruction (Anton, 2026-11-19): the runs,
         the mode, the times, the ticks and the slowdown, the simulation
@@ -2970,22 +3031,44 @@ class SystemResult:
                                                      self.hyperperiod)
         else:
             ticks += "   (hyperperiod %d)" % self.hyperperiod
-        compiled = ("(kernels, %d of %d runs)" % (sum(1 for r in self._every
-                                                       if r.compile_seconds), total)
-                    if self.mode == "jit" else "(python mode)")
-        lines = [
-            "%s: %s, mode %s%s" % (head, runs, self.mode,
-                                   " (%s)" % self.reason if self.reason else ""),
-            "  total runtime            : %.2f s" % self.runtime,
-            "  setup time               : %.2f s   (library files, build)" % self.setup_seconds,
-            "  compilation time         : %.2f s   %s" % (self.compile_seconds, compiled),
-            "  simulation time          : %.2f s" % self.seconds,
-            "  total number of ticks    : %s" % ticks,
-            "  simulation time per tick : %s" % _si_time(per_tick),
-            "  slowdown, per tick / Ts  : %.3g   (Ts = %s)" % (
-                per_tick / self.master_tick if self.master_tick else 0.0,
-                _si_time(self.master_tick)),
-            "  stored: %s" % (", ".join(sorted(self._ticks[0])) or "nothing")]
+        if self.mode == "jit":
+            compiled = self._kernel_text(total)
+        else:
+            compiled = "python mode"
+        slowdown = per_tick / self.master_tick if self.master_tick else 0.0
+        serial_kernels = ("(kernels, %s)" % compiled if self.mode == "jit"
+                          else "(python mode)")
+        if self.processes > 1:
+            # the runs overlapped: the ticks of the runs add up, their times
+            # do not. Every time is derived from the wall clock of the whole
+            # instruction (Anton, 2026-12-12)
+            wall_tick = self.runtime / self.total_ticks if self.total_ticks else 0.0
+            wall_slowdown = wall_tick / self.master_tick if self.master_tick else 0.0
+            lines = [
+                "%s: %s, mode %s%s" % (head, runs, self.mode,
+                                       " (%s)" % self.reason if self.reason else ""),
+                "  total runtime            : %.2f s   (wall clock)" % self.runtime,
+                "  processes                : %d" % self.processes,
+                "  kernels                  : %s" % compiled,
+                "  total number of ticks    : %s" % ticks,
+                "  time per tick            : %s   (total runtime / total ticks)"
+                % _si_time(wall_tick),
+                "  slowdown, per tick / Ts  : %.3g   (Ts = %s)" % (
+                    wall_slowdown, _si_time(self.master_tick)),
+                "  stored: %s" % (", ".join(sorted(self._ticks[0])) or "nothing")]
+        else:
+            lines = [
+                "%s: %s, mode %s%s" % (head, runs, self.mode,
+                                       " (%s)" % self.reason if self.reason else ""),
+                "  total runtime            : %.2f s" % self.runtime,
+                "  setup time               : %.2f s   (library files, build)" % self.setup_seconds,
+                "  compilation time         : %.2f s   %s" % (self.compile_seconds, serial_kernels),
+                "  simulation time          : %.2f s" % self.seconds,
+                "  total number of ticks    : %s" % ticks,
+                "  simulation time per tick : %s" % _si_time(per_tick),
+                "  slowdown, per tick / Ts  : %.3g   (Ts = %s)" % (
+                    slowdown, _si_time(self.master_tick)),
+                "  stored: %s" % (", ".join(sorted(self._ticks[0])) or "nothing")]
         for domain, (count, worst) in sorted(self.clock_errors.items()):
             lines.append("  WARNING: the timing error of clock domain %s left "
                          "its bound |e| < T/2 on %s tick%s, up to |e| = %.3g T"
@@ -3080,54 +3163,92 @@ def _execute(script, build, ticks=None, t_end=None, store=(), resume=False,
     value is kept in the returned result; the records of the others are
     dropped after the call."""
     import os
+    import pickle
+    # runs that wait for a worker write their files first: the results folder
+    # then follows the order of the instructions (PARALLEL.md 7.l)
+    _finish_pending()
     stem = stem or Path(script).stem
     results = results if results is not None else ini.results_path
     os.makedirs(results, exist_ok=True)
-    if isinstance(store, str):
-        store = [store]
-    if step is not None:
-        names, rows = _step_values(step)
-        if resume:
-            raise ValueError("a stepped run cannot be resumed")
-        values = [dict(params or {}, **{n: float(v) for n, v in zip(names, row)})
-                  for row in rows]
-    else:
-        names, rows = None, None
-        values = [dict(params or {})]
+    values, step_info = _step_runs(params, step, resume)
     # the records that are in memory at the same time: the kept runs, and
     # with averages the working one
     in_memory = len(values) + (1 if averages > 1 else 0)
     import time
     t_start = time.time()
     kept, others, asked = [], [], None
-    global _DESIGNS_OF_RUN
-    _DESIGNS_OF_RUN = {}
+    for i, run_params in enumerate(values):
+        copy = None
+        for r in range(averages):
+            run_stem = stem if step is None else "%s_s%d" % (stem, i)
+            if each is not None:
+                run_stem = "%s_a%d" % (run_stem, r)
+            if copy is not None:
+                # the averages of a step value run on copies of one built
+                # system: building it again is much slower (PARALLEL.md 16.t)
+                prepared = (pickle.loads(copy[0]),) + copy[1:]
+            else:
+                prepared = _prepare_run(
+                    build, run_params, ticks, t_end, store, signals,
+                    in_memory if (i, r) == (0, 0) else None,
+                    each is not None)
+                if averages > 1:
+                    copy = _copy_of(prepared)
+            system, result, asked = _run_prepared(prepared, resume, results,
+                                                  run_stem, jit, r)
+            if each is not None:
+                each(i, system, result, asked)
+            if r == 0:
+                if kept:
+                    _share_ticks(kept[0][1], result)
+                kept.append((system, result))
+            else:
+                result.traces, result.time = {}, None
+                others.append(result)
+    return _collect(script, kept, others, asked, step_info,
+                    time.time() - t_start, averages, results, stem)
+
+
+def _copy_of(prepared):
+    """``prepared`` of ``_prepare_run`` with the system as bytes, or None for
+    a system that cannot be copied: its runs are then built one by one."""
+    import pickle
+    system, asked, n_ticks, by_time = prepared
     try:
-        for i, run_params in enumerate(values):
-            for r in range(averages):
-                run_stem = stem if step is None else "%s_s%d" % (stem, i)
-                if each is not None:
-                    run_stem = "%s_a%d" % (run_stem, r)
-                system, result, asked = _build_and_run(
-                    build, run_params, ticks, t_end, store, signals, resume,
-                    results, run_stem, jit, realization=r,
-                    check=((in_memory, each is not None)
-                           if (i, r) == (0, 0) else None))
-                if each is not None:
-                    each(i, system, result, asked)
-                if r == 0:
-                    if kept:
-                        _share_ticks(kept[0][1], result)
-                    kept.append((system, result))
-                else:
-                    result.traces, result.time = {}, None
-                    others.append(result)
-    finally:
-        _DESIGNS_OF_RUN = None
+        return (pickle.dumps(system, -1), asked, n_ticks, by_time)
+    except Exception:
+        return None
+
+
+def _finish_pending():
+    """Wait for the runs that workers are making (PARALLEL.md section 7)."""
+    import sys
+    parallel = sys.modules.get("SLiCAP.SLiCAPparallel")
+    if parallel is not None:
+        parallel.finish_all()
+
+
+def _step_runs(params, step, resume):
+    """The parameter values of every run of an instruction, and the step
+    ``(names, rows)``, None for a run without step."""
+    if step is None:
+        return [dict(params or {})], None
+    names, rows = _step_values(step)
+    if resume:
+        raise ValueError("a stepped run cannot be resumed")
+    values = [dict(params or {}, **{n: float(v) for n, v in zip(names, row)})
+              for row in rows]
+    return values, (names, rows)
+
+
+def _collect(script, kept, others, asked, step_info, runtime, averages,
+             results, stem):
+    """The result of an instruction from its runs, and the signals file.
+    *kept* are the ``(system, result)`` pairs of the runs in the result."""
+    import os
     (system, result), rest = kept[0], kept[1:]
-    out = SystemResult(script, system, result, asked,
-                       step=(names, rows) if step is not None else None, runs=rest,
-                       runtime=time.time() - t_start, averages=averages,
+    out = SystemResult(script, system, result, asked, step=step_info,
+                       runs=rest, runtime=runtime, averages=averages,
                        others=others)
     # per signal the integer master ticks and the values (Specs 6.9.6); a
     # stepped run keeps one block per run
@@ -3137,7 +3258,8 @@ def _execute(script, build, ticks=None, t_end=None, store=(), resume=False,
         for sig in out._ticks[i]:
             arrays[sig + tag + ":tick"] = out._ticks[i][sig]
             arrays[sig + tag + ":value"] = out._values[i][sig]
-    if step is not None:
+    if step_info is not None:
+        names, rows = step_info
         for j, n in enumerate(names):
             arrays[n + ":step"] = np.asarray(rows, dtype=float)[:, j]
     np.savez(os.path.join(results, stem + ".signals.npz"), **arrays)
@@ -3193,7 +3315,7 @@ def _available_memory():
 _MEMORY_SHARE = 0.5
 
 
-def _check_memory(system, n_ticks, records, averaged):
+def _check_memory(system, n_ticks, records, averaged, memory=None):
     """Refuse a run whose records do not fit in memory, before it starts
     (Anton, 2026-12-10: records of 10 million samples and four signals,
     16 of them, needed more than the 30 GB of the machine, and the program
@@ -3206,7 +3328,9 @@ def _check_memory(system, n_ticks, records, averaged):
     bytes per sample. *records* is the number of records in memory at the
     same time. Beside them, a spectrum (*averaged*) takes 64 bytes per
     sample for the transform of one signal, and a system run stacks the
-    values of its runs into one dataset, 8 bytes per sample."""
+    values of its runs into one dataset, 8 bytes per sample.
+
+    *memory*, a list, receives the bytes of one record."""
     def samples(fn):
         dom = _domain_of(system, fn)
         period = (system.clocks.period(dom)
@@ -3221,6 +3345,8 @@ def _check_memory(system, n_ticks, records, averaged):
     per_record = 32 * sum(sizes) + 8 * noise
     if system.clock_source is not None:
         per_record += 16 * max(sizes)
+    if memory is not None:
+        memory.append(per_record)
     needed = records * per_record
     needed += 64 * max(sizes) if averaged else 8 * sum(sizes) * records
     available = _available_memory()
@@ -3247,12 +3373,12 @@ def _share_ticks(first, result):
             result.traces[name] = (reference[0], values)
 
 
-def _build_and_run(build, run_params, ticks, t_end, store, signals, resume,
-                   results, run_stem, jit, realization=0, check=None):
-    """One run of a run instruction: build the system for *run_params*,
-    register the stored signals, run. *realization* is the index of this
-    run among the averages of a spectrum. With *check*, ``(records,
-    averaged)``, the memory is checked first (``_check_memory``). Returns ``(system, result, asked)``."""
+def _prepare_run(build, run_params, ticks, t_end, store, signals,
+                 check=None, averaged=False, memory=None):
+    """Build the system of one run and register its stored signals. Returns
+    ``(system, asked, number of ticks, t_end by time or None)``. With
+    *check*, the number of records in memory at the same time, the memory is
+    checked first (``_check_memory``)."""
     try:
         system = build(params=run_params)
     except TypeError as exc:
@@ -3265,7 +3391,6 @@ def _build_and_run(build, run_params, ticks, t_end, store, signals, resume,
                             "(the Create run script instruction, or "
                             "makeCircuit)") from exc
         system = build()
-    system.realization = realization
     if (ticks is None) == (t_end is None):
         raise ValueError("give the run length as ticks or as t_end")
     # the run length of THIS run: a number, or an expression in the
@@ -3288,9 +3413,31 @@ def _build_and_run(build, run_params, ticks, t_end, store, signals, resume,
         # run of one
         by_time = float(t_end)
         n_ticks = 2 * n_ticks + 1
+    if isinstance(store, str):
+        store = [store]
     asked = _store(system, store, signals)
     if check is not None:
-        _check_memory(system, n_ticks, *check)
+        _check_memory(system, n_ticks, check, averaged, memory)
+    return system, asked, n_ticks, by_time
+
+
+def _build_and_run(build, run_params, ticks, t_end, store, signals, resume,
+                   results, run_stem, jit, realization=0, check=None):
+    """One run of a run instruction, made in this process. *realization* is
+    the index of this run among the averages of a spectrum. *check* is
+    ``(records, averaged)`` for the memory check. Returns
+    ``(system, result, asked)``."""
+    records, averaged = check if check is not None else (None, False)
+    prepared = _prepare_run(build, run_params, ticks, t_end, store, signals,
+                            records, averaged)
+    return _run_prepared(prepared, resume, results, run_stem, jit, realization)
+
+
+def _run_prepared(prepared, resume, results, run_stem, jit, realization=0):
+    """Run a system that ``_prepare_run`` has built. Returns ``(system,
+    result, asked)``."""
+    system, asked, n_ticks, by_time = prepared
+    system.realization = realization
     start = load_state(system, results, run_stem) if resume else 0
     result = run(system, start + n_ticks, results=results, stem=run_stem,
                  start=start, jit=jit, t_end=by_time)
@@ -3416,10 +3563,20 @@ def runSystem(script, ticks=None, t_end=None, store=(), resume=False,
     >>> R1.trace("fdev", x="sample")           # against its sample index
     >>> T1 = sl.make_traces(R1.dataset("ref", x="tick"), ["fdev - out"])
     """
+    import sys
     module, path = _load_script(script)
+    signals = getattr(module, "SIGNALS", None)
+    # a continuation reads the state of the run before it: it is made here
+    if not resume:
+        from SLiCAP import SLiCAPparallel
+        if SLiCAPparallel.run_slots() > 1:
+            caller = sys._getframe(1)
+            where = "%s, line %d" % (caller.f_code.co_filename, caller.f_lineno)
+            return SLiCAPparallel.submit(
+                path, module.build, ticks, t_end, store, jit, results, stem,
+                signals, params, step, where)
     result = _execute(path, module.build, ticks, t_end, store, resume, jit,
-                      results, stem, getattr(module, "SIGNALS", None),
-                      params, step)
+                      results, stem, signals, params, step)
     print(result.report())
     return result
 
@@ -3433,6 +3590,34 @@ def _spectrum_domain(run, signals):
                          "domains (%s). Give signals of one domain, and put "
                          "the others in store=" % ", ".join(domains))
     return domains[0]
+
+
+def _spectrum_of(system, result, asked, script, signals, window, order, start,
+                 stop):
+    """The squared density spectrum of the signals of one run: the frequency
+    axis and ``{signal: spectrum}``. A worker makes it, so that only these
+    travel to the caller (PARALLEL.md 16.i)."""
+    from SLiCAP.SLiCAPtraces import makeSpectrum
+    run = SystemResult(script, system, result, asked)
+    data = run.dataset(_spectrum_domain(run, signals))
+    one = makeSpectrum(data, signals, window, order, start, stop,
+                       density=True)
+    return (np.asarray(one.x_data),
+            {name: np.array(one.signals[name]) for name in signals})
+
+
+def _add_spectrum(sums, i, spectrum):
+    """Add the spectrum of one run to the running sum of step value *i*."""
+    frequency, spectra = spectrum
+    if i not in sums:
+        sums[i] = (frequency, spectra)
+        return
+    grid, total = sums[i]
+    if grid.shape != frequency.shape or not np.allclose(grid, frequency):
+        raise ValueError("runSpectrum: the runs ended at different "
+                         "lengths, so their spectra cannot be averaged")
+    for name in total:
+        total[name] += spectra[name]
 
 
 def runSpectrum(script, signals, ticks=None, t_end=None, averages=1, store=(),
@@ -3516,7 +3701,7 @@ def runSpectrum(script, signals, ticks=None, t_end=None, averages=1, store=(),
     >>> T1 = sl.make_traces(sl.makeDataset({"PLL": SP1}), ["dB_10(PLL.out)"])
     >>> TR1 = SP1.record.traces                # the first run, against time
     """
-    from SLiCAP.SLiCAPtraces import makeSpectrum, dataset
+    from SLiCAP.SLiCAPtraces import dataset
     averages = _averages(averages)
     if density is not True and density != "amplitude":
         raise ValueError("runSpectrum: density is True or \"amplitude\"; the "
@@ -3529,26 +3714,24 @@ def runSpectrum(script, signals, ticks=None, t_end=None, averages=1, store=(),
     module, path = _load_script(script)
     sums = {}                # step value index -> (frequency, {signal: sum})
 
-    def add(i, system, result, asked):
-        run = SystemResult(script, system, result, asked)
-        data = run.dataset(_spectrum_domain(run, signals))
-        one = makeSpectrum(data, signals, window, order, start, stop,
-                           density=True)
-        frequency = np.asarray(one.x_data)
-        if i not in sums:
-            sums[i] = (frequency, {name: np.array(one.signals[name])
-                                   for name in signals})
-            return
-        grid, total = sums[i]
-        if grid.shape != frequency.shape or not np.allclose(grid, frequency):
-            raise ValueError("runSpectrum: the runs ended at different "
-                             "lengths, so their spectra cannot be averaged")
-        for name in signals:
-            total[name] += one.signals[name]
+    reduce = functools.partial(_spectrum_of, script=script, signals=signals,
+                               window=window, order=order, start=start,
+                               stop=stop)
 
-    record = _execute(path, module.build, ticks, t_end, recorded, False, jit,
-                      results, stem, getattr(module, "SIGNALS", None),
-                      params, step, averages, each=add)
+    def add(i, system, result, asked):
+        _add_spectrum(sums, i, reduce(system, result, asked))
+
+    from SLiCAP import SLiCAPparallel
+    record = None
+    if SLiCAPparallel.run_slots() > 1:
+        record = SLiCAPparallel.run_averages(
+            path, module.build, ticks, t_end, recorded,
+            getattr(module, "SIGNALS", None), jit, results, stem, params,
+            step, averages, reduce, lambda i, data: _add_spectrum(sums, i, data))
+    if record is None:
+        record = _execute(path, module.build, ticks, t_end, recorded, False,
+                          jit, results, stem, getattr(module, "SIGNALS", None),
+                          params, step, averages, each=add)
     grids = [sums[i][0] for i in range(len(sums))]
     spectra = {}
     for name in signals:

@@ -144,6 +144,42 @@ def _makeDir(dirName):
         os.makedirs(dirName)
     return
 
+def runProject(file):
+    """
+    Runs the project script *file* in a process of its own and returns when
+    it has ended, with all its runs (PARALLEL.md 8.e).
+
+    It is meant for a parent script that does further work with the output of
+    a project, such as compiling a report with pdflatex. The project script
+    runs in its own folder.
+
+    :param file: the project script, relative to the working directory or
+                 absolute
+    :type file: str
+
+    :return: None
+    :rtype: NoneType
+
+    :raises FileNotFoundError: the file does not exist
+    :raises RuntimeError: the script or one of its runs failed
+
+    :example:
+
+    >>> import SLiCAP as sl
+    >>> sl.runProject("project.py")
+    >>> subprocess.run(["pdflatex", "report"], cwd="tex", check=True)
+    """
+    import subprocess, sys
+    path = os.path.abspath(file)
+    if not os.path.isfile(path):
+        raise FileNotFoundError("runProject: %s does not exist." % file)
+    # the script imports SLiCAP as it does when started by hand
+    done = subprocess.run([sys.executable, path], cwd=os.path.dirname(path))
+    if done.returncode != 0:
+        raise RuntimeError("runProject: %s failed (exit status %d)."
+                           % (file, done.returncode))
+
+
 def loadProject(notebook=False):
     """
     Opens an EXISTING SLiCAP project: reads its configuration, compiles the

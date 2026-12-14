@@ -67,6 +67,9 @@ class RunResult:
     ``mode``     "jit" or "python"
     ``reason``   why the mode is "python", or ""
     ``compile_seconds`` time of the compilation, 0 in python mode
+    ``compile_cached`` True when the compiled program was loaded from the
+                 disk (``~/SLiCAP/cache``) and not compiled
+    ``pid``      the process that made the run
     ``program``  the source of the tick program
     ``clock_errors`` ``{domain: (ticks, largest |e|/T)}`` of the domains
                  whose timing error left the bound |e| < T/2 of Specs
@@ -86,6 +89,8 @@ class RunResult:
         self.mode = "python"
         self.reason = ""
         self.compile_seconds = 0.0
+        self.compile_cached = False
+        self.pid = os.getpid()
         self.program = ""
         self.clock_errors = {}
 
@@ -324,6 +329,11 @@ def run(system, ticks, results=None, stem="system", start=0,
         # report counts the runs that compiled (Program.build)
         if program.compiled_now:
             result.compile_seconds = time.time() - t0
+            stats = getattr(block, "stats", None)
+            if stats is not None:
+                result.compile_cached = (
+                    sum(stats.cache_hits.values()) > 0
+                    and sum(stats.cache_misses.values()) == 0)
     t = start
     t_loop = time.time()
     next_pace = clocks.next_pacing(t)

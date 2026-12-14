@@ -16,9 +16,13 @@ driven by its methods inside the program, which is Python but not
 compilable; the program then reports it.
 """
 
+import hashlib
+import importlib.util
 import inspect
 import keyword
+import os
 import re
+import sys
 import textwrap
 import types
 
@@ -38,6 +42,67 @@ _IDENT = re.compile(r"[^0-9a-zA-Z_]")
 #: not hold them all.
 _COMPILED = {}
 _COMPILED_MAX = 8
+
+#: The compiled programs on disk (PARALLEL.md 16.aa to 16.ac). The source of
+#: a program is written to a file named by the hash of the source, and numba
+#: keeps the compiled code next to that file. Another process that runs the
+#: same program loads it and does not compile. A program with another source
+#: has another file, so an old compile is never loaded for it. The folder
+#: belongs to the user. The newest ``_DISK_MAX`` programs are kept.
+_DISK_MAX = 20
+
+
+def _disk_folder():
+    """The folder of the compiled programs, made if it is not there. None
+    when it cannot be made or written: the program is then compiled in
+    memory only."""
+    folder = os.path.join(os.path.expanduser("~"), "SLiCAP", "cache")
+    try:
+        os.makedirs(folder, exist_ok=True)
+    except OSError:
+        return None
+    return folder if os.access(folder, os.W_OK) else None
+
+
+def _disk_module(source, folder):
+    """The module of the file of *source* in *folder*, written if it is not
+    there. The file is written under another name and then renamed, so that
+    another process never reads half of it."""
+    name = "tick_" + hashlib.sha256(source.encode("utf-8")).hexdigest()[:24]
+    path = os.path.join(folder, name + ".py")
+    if not os.path.exists(path):
+        temporary = "%s.%d.tmp" % (path, os.getpid())
+        with open(temporary, "w", encoding="utf-8") as f:
+            f.write(source)
+        os.replace(temporary, path)
+        _prune(folder, keep=name)
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _prune(folder, keep):
+    """Remove the oldest programs, and their compiled code, beyond the
+    newest ``_DISK_MAX``. The program *keep* stays."""
+    files = [f for f in os.listdir(folder)
+             if f.startswith("tick_") and f.endswith(".py")]
+    if len(files) <= _DISK_MAX:
+        return
+    files.sort(key=lambda f: os.path.getmtime(os.path.join(folder, f)))
+    cache = os.path.join(folder, "__pycache__")
+    for f in files[:len(files) - _DISK_MAX]:
+        stem = f[:-3]
+        if stem == keep:
+            continue
+        try:
+            os.remove(os.path.join(folder, f))
+            for g in os.listdir(cache):
+                if g.startswith(stem + "."):
+                    os.remove(os.path.join(cache, g))
+        except OSError:
+            pass        # another process removed it first
 
 
 def _ident(name):
@@ -606,15 +671,22 @@ class Program:
         self.compiled_now = False
         if jit and self.source in _COMPILED:
             return _COMPILED[self.source]
-        ns = {}
-        exec(compile(self.source, "<tick program>", "exec"), ns)
+        folder = _disk_folder() if jit else None
+        if folder is not None:
+            ns = _disk_module(self.source, folder).__dict__
+        else:
+            ns = {}
+            exec(compile(self.source, "<tick program>", "exec"), ns)
         if not jit:
             return ns["block"]
         self.compiled_now = True          # this run pays for the compilation
         import numba
+        # with the disk folder the compiled code is loaded from it, and a
+        # process that finds it there compiles nothing
+        cache = folder is not None
         for name in self._function_names():
-            ns[name] = numba.njit(cache=False)(ns[name])
-        ns["block"] = numba.njit(cache=False)(ns["block"])
+            ns[name] = numba.njit(cache=cache)(ns[name])
+        ns["block"] = numba.njit(cache=cache)(ns["block"])
         if len(_COMPILED) >= _COMPILED_MAX:
             _COMPILED.pop(next(iter(_COMPILED)))     # the oldest one
         _COMPILED[self.source] = ns["block"]

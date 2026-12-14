@@ -207,6 +207,9 @@ def _generate_project_config():
                                     }
     project_config['labels']        = {
                                     }
+    # runs that may be made at the same time (PARALLEL.md section 5); 1 is
+    # serial execution
+    project_config['parallel']      = {'runslots'       : '1'}
     return project_config
      
 def _generate_main_config():
@@ -427,8 +430,11 @@ def _update_ini_files():
     for key in del_keys:
         del main_config[key]
     
-    # Update main configuration file
-    _write_main_config(main_config)
+    # Update main configuration file. A worker of a parallel run writes no
+    # settings: several processes would write the same files (PARALLEL.md 7.c)
+    worker = os.environ.get("SLICAP_WORKER") == "1"
+    if not worker:
+        _write_main_config(main_config)
 
     # Update project configuration file
     project_config = _read_project_config()
@@ -454,7 +460,8 @@ def _update_ini_files():
     # Only an EXISTING project file is updated (missing keys added, unused
     # ones removed). A project is created by initProject(), never by an
     # import: see _read_project_config (Anton, 2026-08-16).
-    if os.path.isfile("./SLiCAP.ini") and not _cwd_is_main_config_dir():
+    if (os.path.isfile("./SLiCAP.ini") and not _cwd_is_main_config_dir()
+            and not worker):
         _write_project_config(project_config)
 
     return main_config, project_config    
@@ -578,6 +585,7 @@ def dump(section="all"):
         print('ini.factor                 =', factor)
         print('ini.max_rec_subst          =', max_rec_subst)
         print('ini.reduce_matrix          =', reduce_matrix)
+        print('ini.run_slots              =', run_slots)
         #print('ini.reduce_circuit         =', reduce_circuit)
     if section == 'ALL' or section == "PLOT":        
         print("\nPLOT")
@@ -660,6 +668,12 @@ poster_path           = project_config['projectpaths'].get('posters', 'posters/'
 # design-data manifest + result artifacts (SLNG.md "Design data panel");
 # .get(): projects created before this key existed keep working
 results_path          = project_config['projectpaths'].get('results', 'results/')
+try:
+    run_slots         = int(project_config['parallel']['runslots'])
+except (KeyError, ValueError):
+    print("Warning: [parallel] runslots in SLiCAP.ini is not a whole number; "
+          "using 1.")
+    run_slots         = 1
 sphinx_path           = project_config['projectpaths']['sphinx']
 tex_snippets          = project_config['projectpaths']['tex_snippets']
 html_snippets         = project_config['projectpaths']['html_snippets']
