@@ -10,310 +10,135 @@ SLiCAP version 6.5 release notes
 Version 6.5 adds system-level modelling and analysis, and speeds up
 existing processes.
 
-Version 6.5.0
+Version 6.5.3
 -------------
-
-Bug fixes
-~~~~~~~~~
-
-#. **The Bessel band-stop of filterFunc().** ``filterFunc("bessel", "bs",
-   n)`` returned a transfer of degree n(n+1) instead of 2n. This happened
-   with a centre frequency and a bandwidth, and with corner frequencies
-   given as floats. The extra poles at the centre frequency were cancelled
-   by zeros, but not exactly. At the centre frequency the result was 0/0,
-   and its value there was wrong. The cause was the substitution of the
-   band-stop transform into the low-pass polynomial. It left common factors
-   that SymPy did not cancel. Now the band-stop is built over its common
-   denominator, so these
-   factors do not arise. Every characteristic has degree 2n and a zero at
-   the centre frequency. A band-pass and a band-stop now use a centre
-   frequency and a bandwidth as given. Before, they were converted to f_low
-   and f_high and back. With f_low and f_high as integers or symbols, the
-   Butterworth and Bessel band-stops are identical to those of 6.4.8. Other
-   band-stops, and band-passes with a centre frequency and a bandwidth,
-   differ in the last digits. Away from the notch they are as close to the
-   exact transfer as before, or closer. At the notch the float coefficients
-   leave a small residue, up to 1e-6 of the pass-band gain at order 8.
-
-#. **Phase margin: a failed search and a negative frequency.**
-   ``phaseMargin()`` now checks that the solver converged to unity loop
-   gain. If it did not, it returns ``(None, None)`` and prints an error
-   message. This includes loop gains whose magnitude does not cross unity.
-   It also includes some loop gains with a resonance or dip near the
-   crossing. Before, these cases returned meaningless numbers without a
-   message. For a list of loop gains, the message gives the list index, and
-   the list holds ``None`` at that index. The solver could also converge to
-   the negative unity-gain frequency, because the magnitude of the loop gain
-   is the same at f and -f. For the loop gain -1.02^3/(1 + s/w_0)^3 it
-   returned -145.9 degrees at -201 Hz instead of 145.9 degrees at 201 Hz.
-   Now the unity-gain frequency is always positive.
-
-#. **A missing value is plotted as a gap.** ``plot()`` raised a TypeError
-   on a ``None`` in its data, such as a phase margin that was not found. Now
-   a ``None`` in the data of a trace is a missing value. It is drawn as a
-   gap.
-
-#. **A loop gain that is not rational.** ``findServoBandwidth()`` stopped
-   with an UnboundLocalError on a loop gain that is not a ratio of
-   polynomials in s, such as one with a delay exp(-s*T). Now it prints a
-   warning and returns None, and the script continues. ``phaseMargin()``
-   returns None for such a loop gain. For a list of loop gains, its
-   warning gives the list index, and the other loop gains are computed.
-   A failed search for the unity-gain frequency now also prints a warning
-   instead of an error message.
-
-#. **Reserved names in the parameter table.** Q, beta, gamma, N, O, S, zeta
-   and Lambda are circuit parameters in every text that SLiCAP parses. The
-   parameter table of the instruction dialogs read a definition with
-   SymPy's own name rules. There, Q meant SymPy's assumptions object. The
-   table showed a definition "Q" as None, and "1/(2*Q)" as written. Now it
-   reads the names as SLiCAP does.
-
-#. **A large trace with a column of data.** A large trace whose data was a
-   2-D column, shape (n, 1), was drawn as a garbage line, or the plot
-   failed. Now it is drawn as it is.
-
-#. **Editing a trace set of a SLiCAP result.** In the Traces dialog an
-   existing trace set lost its sweep when it was edited: the limits, the
-   number of points and lin/log were not read back. Now they are. *Insert
-   Signal* also wrote ``variables=`` with an identity such as
-   ``{"laplace": "laplace"}`` for a SLiCAP result, whose signals are Python
-   names already. Now it assigns nothing there.
-
-#. **Editing an axis with other traces.** In the Axes dialog an existing
-   axis kept its x and y names and units when other traces were chosen.
-   A time axis then stayed "time [s]" over traces against frequency. Now a
-   loaded name or unit that the dialog would suggest for the loaded traces
-   follows the new choice. A name or unit you typed yourself stays. A
-   change of the traces also clears the scale factors of the axis.
-
-#. **A resized figure window.** A figure window kept the layout of the size
-   it opened with. Its margins and axes stayed fractions of that size. A
-   window made taller showed a short axis in the middle, with empty space
-   above and below. Now the figure is laid out again when its size changes.
-   A shared stack of axes stays closed. Pan and zoom keep the size, so they
-   keep the layout.
-
-#. **Rows of axes in the Figures dialog.** A row added to the grid of axes
-   squeezed the axis drop-downs. With four rows they overlapped. A row
-   removed and added again left the drop-downs far apart. Now every
-   drop-down keeps its height, and the window grows with the grid.
 
 Changes
 ~~~~~~~
 
-#. **The signals of a swept transfer.** ``sl.sweepData()`` of a
-   ``doLaplace()``, ``doNumer()`` or ``doDenom()`` result, and the Traces
-   dialog, name the signals after what they are: ``H_s`` for the transfer,
-   ``N_s`` for its numerator and ``D_s`` for its denominator, at
-   s = j2πf. They were named ``laplace``, ``numer`` and ``denom``, after the
-   attributes of the result. A trace set written with ``laplace`` must use
-   ``H_s``. The attributes of the result keep their names. The hint of the
-   dialog writes the quantities as ``mag(H_s)``, ``dB(mag(H_s))``,
-   ``phase(H_s)`` and ``delay(H_s)``: dB applies to a magnitude.
-#. **The expression creator opens from the cell.** In the Traces dialog
-   every expression cell has a … button at its right edge. This holds for
-   the Y and X expressions of a trace and for the expression of a
-   measurement. The button opens the expression creator for that cell. The
-   :guilabel:`Create / Edit expression…` buttons below the tables are
-   removed. A double click on the cell still edits the text directly.
-#. **Editing an existing instruction edits it in place.** This holds for
-   the SLiCAP, NGspice, Traces, Axes and Figures dialogs, and for the system
-   run dialog. An instruction loaded with :guilabel:`Edit existing` (or
-   :guilabel:`Select …`) is replaced on its own line. It was appended as a
-   second definition. The rules:
+#. **The inputs of PhaseDetector are a and b.** They were p and m. The
+   behaviour is the same. The output is positive when the signal on ``a`` is
+   the faster one. A system diagram with a PhaseDetector must be rewired
+   to the pins ``a`` and ``b``. In a script, change
+   ``s.connect(src, "y", pd, "p")`` into ``s.connect(src, "y", pd, "a")``
+   and ``"m"`` into ``"b"``.
 
-   - The name is fixed while editing. A new name is a new instruction, made
-     with :guilabel:`(new …)`.
-   - Earlier definitions of the same name are removed. Older files hold
-     such copies from the appending.
-   - A line that would use a name before its definition is refused. The
-     dialog names the line and disables OK.
-   - If the instruction holds parts the dialog cannot show, such as a
-     hand-added argument, a note says so. OK then writes it as the dialog
-     shows it.
-   - A new instruction that the edit needs goes directly above the edited
-     one. Examples are a new axis made in the Figures dialog and the line
-     that loads a specifications file.
-   - An axis edited with :guilabel:`Edit…` in a cell of the Figures dialog
-     is edited in place too.
-   - OK without a change leaves the instruction exactly as written.
-   - One Ctrl+Z undoes the whole edit.
+#. **The name of a function in a diagram includes its library.** The
+   blocks of the floating-point library are now ``float.Add2``,
+   ``float.Gain``, ``float.Biquad`` and so on. A later integer library can
+   then have its own ``int.Add2``. A diagram made before must be edited:
+   the symbols of the function blocks are placed again from the list of
+   :guilabel:`Block…`. The run script that the editor writes has
+   ``libs.float.Add2(...)`` for such a block. A script that you write
+   yourself still imports the classes by their class names from
+   ``SLiCAP.SLiCAPsystem``. The classes of a project in ``lib/`` keep their
+   names.
 
-   A trace row loaded in the Traces dialog keeps its x, label and units as
-   written. The dialog no longer fills them with its suggestions, so an
-   instruction that leaves them to ``make_traces()`` stays that way.
-#. **Help on traces, axes and figures.** The GUI manual has a new chapter,
-   *Traces, axes and figures*. It explains the three dialogs, the names of
-   results and signals, expressions and goal functions, and editing. The
-   Traces, Axes and Figures dialogs have a help link at the top that opens
-   their section of it. The API user guide, page *Create plots*, has a new
-   section on the same functions in scripts: ``makeDataset()``,
-   ``make_traces()``, ``measure()``, ``traceAxis()``, ``sweepAxis()``,
-   ``pzAxis()`` and ``makeFigure()``, with two example figures. Its section
-   on derived traces used ``ngspice_instr2traces()`` and the ``names``
-   argument, which no longer exist, and now uses ``make_traces()``. The
-   reference has a new page for the module ``SLiCAPtraces``.
-#. **The plot window shows the file name of the figure.** It showed the
-   figure title. A window title cannot render LaTeX, so a title such as
-   ``$A_{f\infty}$`` appeared with its markup. The title is still drawn
-   above the plot, where it is rendered.
+#. **The code of the system simulator is in new modules.** The blocks of the
+   floating-point library are in ``SLiCAP/system/libs/floating.py``. The
+   filter design, ``createIIR()``, ``createFIR()``, ``makeFilter()`` and
+   ``load_designs()``, is in ``SLiCAP/system/design.py``.
+   ``SLiCAP.SLiCAPsystem`` stays the import path of scripts and holds the
+   functions that run a system.
 
-Speed
-~~~~~
+#. **The filter design ends at the poles and zeros of its sections.**
+   ``createIIR()`` and ``createFIR()`` make a design that does not know a
+   sample period or a number format. ``FilterResult.sections(values)``
+   gives its poles, zeros and gain. The library makes the blocks from them.
+   The calls that used the design object now name the library. Change
+   ``design.realise(Ts, values)`` to
+   ``libs.float.realise(design, Ts, values)`` and ``design.ztransfer(Ts)``
+   to ``libs.float.ztransfer(design, Ts)``. ``Realisation`` is now
+   ``libs.float.Realisation``. ``makeFilter()`` has the new argument
+   ``numtype`` with the default ``"float"``. The numbers of the
+   realisations and z-transfers are the same as before.
 
-#. **Faster expression parsing.** SLiCAP's expression parser reads
-   netlists, parameter values and the expressions in reports. It no longer
-   imports all SymPy names again for every expression. It does that once.
-   Each parse is about 0.15 ms faster. A number or a short component value
-   parses 3 to 4 times faster. A long expression gains less: 1.2 times for
-   174 characters. ``makeCircuit()`` of a netlist with 401 elements is 2.4
-   times faster: 0.41 s instead of 0.98 s. ``makeCircuit()`` of the 221
-   netlists of the manual and the book examples is 1.45 times faster. The
-   results are identical.
+#. **The description of PhaseDetector.** It now gives the transfer from the
+   inputs to the output: ``y = gain (a - b) / 2 pi``, the phase difference
+   in cycles. With a frequency difference the output keeps growing until it
+   saturates at plus or minus ``gain`` times ``cycles``.
 
-#. **Stepped NGspice results read much faster.** The raw-file parser
-   searched the rest of the file again for every step. Its time grew with
-   the square of the number of steps. Now it finds each block header with
-   one search. A transient with 100 steps (2000 points, 12 vectors, 19 MB)
-   is read in 13 ms instead of 424 ms. With 400 steps it takes 51 ms
-   instead of 6.7 s. A real 120-step NGspice transient is read in 11 ms
-   instead of 300 ms. The results are identical. The bias back-annotation
-   of the schematic editor now uses the same parser.
+Bug fixes
+~~~~~~~~~
 
-#. **Faster plot construction.** A figure is now styled and laid out when
-   it is complete. In 6.4.8 every trace laid out and restyled every open
-   figure, the user's own matplotlib figures included.
-   ``defaultsPlot()`` still sets up every open figure when it is called.
-   The gain grows with the number of traces and points. One axis with 20
-   traces of 2.5 million points is built in 0.40 s instead of 3.8 s. Twelve
-   Bode figures with three traces each, kept open, take 3.5 s instead of
-   29 s. A Bode pair with five traces takes 0.32 s instead of 0.73 s. A
-   figure with one short trace takes about 10 ms longer: 0.034 s instead of
-   0.025 s. A trace of millions of points is reduced again only when its
-   visible part changes. A zoom or pan to the full view of a 10-million-point
-   trace, redraw included, takes 73 ms instead of 128 ms. In the book
-   examples and the manual, the data, limits, ticks, labels, fonts, legends
-   and texts are unchanged. The margins of some figures change. In 6.4.8
-   the last layout ran before the styling of the last trace. So a figure
-   whose last axis holds one trace was laid out for 10 pt labels instead of
-   12 pt. Such a figure now gets margins that fit its labels. This applies
-   to 103 of the 335 figures in the book examples and to 23 of the 48
-   figures in the manual. Their left margin grows by about 0.09 inch and
-   their bottom margin by 0.06 inch. Their plot area becomes about 1.5 %
-   narrower and lower. Smaller axes change more, typically 2 to 5 % of the
-   plot area and up to 10 %. There the ticks and the place of a "best"
-   legend follow the new plot area. In notebook mode (9 pt labels) the
-   margins become smaller instead. A legend or a text larger than its axis
-   now shapes the layout. Such a figure can change a lot.
+#. **The NGspice instruction dialog listed the source in ``I(V1)`` as a
+   parameter.** The argument of an NGspice vector reference is a node or a
+   device name. The parameter list and the check before a run now skip
+   ``v(out)``, ``i(v1)``, ``vdb(a,b)``, ``@m1[gm]`` and ``v1#branch``.
 
-#. **A/B cursor box placed faster.** The read-out box goes to the corner
-   with the fewest drawn points. In 6.4.8 it counted every point of the
-   data. A click on a trace of 10 million points takes about 0.12 s instead
-   of 0.42 s. With three such traces it takes 0.14 s instead of 1.1 s. The
-   read-out values still come from the full data and are unchanged. The
-   box can land in another corner than in 6.4.8.
-
-#. **Faster import of LTspice and CSV data.** ``LTspiceData2Traces()``,
-   ``LTspiceAC2SLiCAPtraces()``, ``csv2traces()`` and ``Cadence2traces()``
-   no longer evaluate every number as an expression. A plain decimal number
-   is read as a float. Any other field is evaluated as before. Files of
-   200,000 lines are read 9 to 12 times faster. A two-column LTspice export
-   takes 0.14 s instead of 1.8 s. A four-column CSV file takes 0.36 s
-   instead of 3.7 s. The values are identical. A field named like an
-   internal variable of a reader, such as "i" or "f", no longer reads that
-   variable. In ``LTspiceData2Traces()`` such a header is now read as a
-   header. Before, the trace got one x value too many. In ``csv2traces()``
-   such a data field now raises NameError. In ``Cadence2traces()`` it is
-   read as an empty field.
-
-#. **Faster phase margin.** ``phaseMargin()`` finds the unity-gain
-   frequency from the numeric coefficients of the loop gain. It is about 3
-   times faster on the book examples. 148 loop gains take 2.3 to 2.5 s
-   instead of 7.5 to 8.2 s. The solver stops at a slightly different point
-   within its tolerance. On 365 test loop gains, results moved by up to
-   1.6e-14 relative. Where the magnitude of the loop gain crosses unity
-   with a very small slope, the unity-gain frequency can move by up to
-   1.1e-8 relative. The margin then moves by up to 5.5e-7 degrees. Neither
-   result is more accurate than the other. No margin shown with two
-   decimals changed in any case found.
+#. **No error message for an NGspice expression in a label.** The value of
+   an NGspice element can be an NGspice expression, ``0.9*(1-tanh(I(V1)))``
+   for example. The label shows the plain text. The log no longer says that it
+   is not a valid SLiCAP expression. A SLiCAP schematic still reports it.
 
 Additions
 ~~~~~~~~~
 
-#. **System design.** Version 6.5 is the first version with system-level
-   design and analysis. SLiCAP models and simulates systems at the level of
-   their functions: blocks driven by clocks, connected by signals, drawn as
-   a system diagram in the schematic editor. A new part of the manual,
-   *System design*, describes it.
+#. **The NGspice model file is in every project.** ``initProject()`` copies
+   ``CMOS18TT.lib``, the model cards of a 0.18 um CMOS technology, to the
+   ``lib/`` folder of the project. An existing file is not overwritten, so a
+   project can change its models. An NGspice schematic includes it with
+   ``lib/CMOS18TT.lib``.
 
-   - **Files of a system run.** A page of the manual lists them: the run
-     script and its compiled form, the filter designs, the tick program, the
-     machine code and the results. It says where each file is, what writes
-     it and when it is written again.
-   - **Discrete-time mathematics** in ``SLiCAPmath``. These functions turn
-     a Laplace transfer function into a discrete-time one, with the sample
-     period ``Ts``:
+#. **One Place block dialog for a system diagram.** The entries Symbol… and
+   Place function… of the System menu are replaced by Block…, with the
+   shortcut S. One list holds the sources and ports, the filter design, the
+   filters of the project, the functions of the project and the functions of
+   SLiCAP. Every entry has a preview and a description. Filter opens the
+   filter design dialog. The PROBE symbol is not in the list, because it has
+   no netlister yet.
 
-     - ``laplace2z()`` returns the z-domain transfer function.
-     - ``laplace2sections()`` realises it as a cascade of first-order and
-       second-order sections.
-     - ``coeffs2sections()`` does the same from numeric coefficients.
-     - ``sectionsZ()`` returns the z-domain transfer function of such a
-       cascade.
-     - ``coeffs2taps()`` returns the samples of the impulse response: the
-       taps of a FIR filter.
-     - ``z2fourier()`` returns the frequency response of a z-domain
-       transfer function.
+#. **The Python code of a block.** The Properties dialog of a function block
+   has the button :guilabel:`Python code…`. It opens a read-only window
+   with one tab for the class of the block and one tab for each kernel and
+   helper function that it calls. This is the code that the system run
+   executes. The Copy button copies the shown tab. A clock, a port or a
+   hierarchical block has no button.
 
-     For a numeric transfer, ``laplace2z()`` with the bilinear, "zoh" or
-     "foh" method and ``sectionsZ()`` return a product of first-order and
-     second-order factors. The factors keep their accuracy for a filter at
-     a low frequency compared with the sample rate. Expression texts read
-     SLiCAP names and scale factors. The z-domain variable is ``ini.z``.
-     The key ``z`` in the ``[math]`` section of ``SLiCAP.ini`` sets it. It
-     is ``z`` by default.
-   - **Filter designs**, ``createIIR()`` and ``createFIR()``, and their
-     response as the system run computes it, next to the response of their
-     Laplace transfer:
+   The window of a filter block has a first tab, :guilabel:`Difference
+   equation`. It shows the equations that the block computes and the table
+   of their coefficients. A stationary IIR filter is a cascade of
+   second-order sections, a FIR filter is a sum over its taps, and a
+   non-stationary filter is the exact step of its state-space form. The
+   coefficients depend on the values of the parameter pins and on the
+   clock period. The tab has a field for each of them and a Calculate
+   button. ``FilterResult.implementation()`` gives the same text in a
+   script.
 
-     - ``FLT1 = sl.makeFilter("lib/<design>.py", Ts=..., params=...)``
-       makes the filter of a design script in ``lib/``. It runs the
-       script, so the filter is never out of date. It fixes the sample
-       period and the parameter values of the response. A stationary
-       filter keeps its own sample period. A non-stationary filter needs
-       the clock period. A wrong argument raises an error.
-     - *Instruction > Make filter…* on a system diagram writes this line.
-       Its dialog lists the design scripts of the project. It shows the
-       sample period of a stationary filter, greyed out. The parameter
-       values come from the parameter table of the instruction dialogs:
-       the sheet of a system diagram that runs the design, the specs, or
-       typed. ``sl.selectPars()`` accepts ``None`` as the circuit for
-       values without one. "Add instruction" stays disabled until every
-       value is given.
-     - The Traces dialog offers a filter as a source. It asks for the
-       domain and the range. It fills in the standard traces,
-       ``dB(mag(H_z))`` and ``dB(mag(H_s))``, or ``step`` in the time
-       domain, and its hint names the signals.
-     - ``sl.sweepData(FLT1, ...)`` gives the signals ``H_z``, the response
-       of the filter, and ``H_s``, that of its Laplace transfer, in the
-       frequency domain. ``mag()``, ``dB(mag())``, ``phase()`` and
-       ``delay()`` give the magnitude, the magnitude in dB, the phase and
-       the group delay. With ``sweepVar="t"`` it gives ``impulse``, divided
-       by Ts so that it lies on the analog impulse response, and ``step``.
-       These samples are drawn as points, unless the trace specification
-       gives a style.
-     - ``FLT1.H_s`` and ``FLT1.H_z`` are the Laplace transfer and the
-       z-transfer the run executes, with every parameter value
-       substituted. ``FLT1.Ts`` is the sample period of ``H_z``. The
-       z-transfer is a product of first-order and second-order factors.
-       For a non-stationary filter these factors are computed with 50
-       digits.
-     - The transfers combine like the ``laplace`` attribute of a SLiCAP
-       result. ``sl.sweepData()`` sweeps an expression in s, such as
-       ``FLT1.H_s + FLT2.H_s``, and gives it the signal ``H_s``.
+#. **The release notes are ordered with the newest version first.** This
+   holds for the versions inside a line, 6.5.3 before 6.5.0, and for the
+   lines, 6.5 before 6.4.
 
-     The page *Response of a designed filter* describes it.
+Version 6.5.2
+-------------
+
+Additions
+~~~~~~~~~
+
+#. **Parallel system runs.** With ``runslots`` larger than 1 in the
+   ``[parallel]`` section of ``SLiCAP.ini``, ``sl.runSystem()`` executes its
+   runs in worker processes, several at the same time. A script does not
+   change. The results are identical to those of serial runs. The default is
+   1, which is serial execution. The page *Parallel runs* describes it.
+   ``sl.runSpectrum()`` gives its averages to the workers in the same way,
+   when the runs are long enough to pay for the start of the workers.
+
+#. **sl.runProject().** It runs a project script in a process of its own and
+   raises an error when the script fails. A parent script can then compile a
+   report.
+
+Speed
+~~~~~
+
+#. **Compiled programs are kept on disk.** The compiled program of a system
+   run is stored in the folder ``SLiCAP/cache`` in your home folder. The next
+   process that runs the same system loads it and does not compile. A changed
+   system has another program, so an old compile is never used.
+
+#. **Filter designs are executed once.** A design script in ``lib/`` was
+   executed again for every ``runSystem()`` and ``makeFilter()`` call. It is
+   now executed again only when a source file of the project has changed.
+   While it runs for a system analysis it writes no HTML pages.
 
 Version 6.5.1
 -------------
@@ -653,36 +478,310 @@ Bug fixes
    pole-zero snippet of the text formatter stopped with a TypeError on
    symbolic poles or zeros. Now they are pretty-printed.
 
-Version 6.5.2
+Version 6.5.0
 -------------
 
-Additions
+Bug fixes
 ~~~~~~~~~
 
-#. **Parallel system runs.** With ``runslots`` larger than 1 in the
-   ``[parallel]`` section of ``SLiCAP.ini``, ``sl.runSystem()`` executes its
-   runs in worker processes, several at the same time. A script does not
-   change. The results are identical to those of serial runs. The default is
-   1, which is serial execution. The page *Parallel runs* describes it.
-   ``sl.runSpectrum()`` gives its averages to the workers in the same way,
-   when the runs are long enough to pay for the start of the workers.
+#. **The Bessel band-stop of filterFunc().** ``filterFunc("bessel", "bs",
+   n)`` returned a transfer of degree n(n+1) instead of 2n. This happened
+   with a centre frequency and a bandwidth, and with corner frequencies
+   given as floats. The extra poles at the centre frequency were cancelled
+   by zeros, but not exactly. At the centre frequency the result was 0/0,
+   and its value there was wrong. The cause was the substitution of the
+   band-stop transform into the low-pass polynomial. It left common factors
+   that SymPy did not cancel. Now the band-stop is built over its common
+   denominator, so these
+   factors do not arise. Every characteristic has degree 2n and a zero at
+   the centre frequency. A band-pass and a band-stop now use a centre
+   frequency and a bandwidth as given. Before, they were converted to f_low
+   and f_high and back. With f_low and f_high as integers or symbols, the
+   Butterworth and Bessel band-stops are identical to those of 6.4.8. Other
+   band-stops, and band-passes with a centre frequency and a bandwidth,
+   differ in the last digits. Away from the notch they are as close to the
+   exact transfer as before, or closer. At the notch the float coefficients
+   leave a small residue, up to 1e-6 of the pass-band gain at order 8.
 
-#. **sl.runProject().** It runs a project script in a process of its own and
-   raises an error when the script fails. A parent script can then compile a
-   report.
+#. **Phase margin: a failed search and a negative frequency.**
+   ``phaseMargin()`` now checks that the solver converged to unity loop
+   gain. If it did not, it returns ``(None, None)`` and prints an error
+   message. This includes loop gains whose magnitude does not cross unity.
+   It also includes some loop gains with a resonance or dip near the
+   crossing. Before, these cases returned meaningless numbers without a
+   message. For a list of loop gains, the message gives the list index, and
+   the list holds ``None`` at that index. The solver could also converge to
+   the negative unity-gain frequency, because the magnitude of the loop gain
+   is the same at f and -f. For the loop gain -1.02^3/(1 + s/w_0)^3 it
+   returned -145.9 degrees at -201 Hz instead of 145.9 degrees at 201 Hz.
+   Now the unity-gain frequency is always positive.
+
+#. **A missing value is plotted as a gap.** ``plot()`` raised a TypeError
+   on a ``None`` in its data, such as a phase margin that was not found. Now
+   a ``None`` in the data of a trace is a missing value. It is drawn as a
+   gap.
+
+#. **A loop gain that is not rational.** ``findServoBandwidth()`` stopped
+   with an UnboundLocalError on a loop gain that is not a ratio of
+   polynomials in s, such as one with a delay exp(-s*T). Now it prints a
+   warning and returns None, and the script continues. ``phaseMargin()``
+   returns None for such a loop gain. For a list of loop gains, its
+   warning gives the list index, and the other loop gains are computed.
+   A failed search for the unity-gain frequency now also prints a warning
+   instead of an error message.
+
+#. **Reserved names in the parameter table.** Q, beta, gamma, N, O, S, zeta
+   and Lambda are circuit parameters in every text that SLiCAP parses. The
+   parameter table of the instruction dialogs read a definition with
+   SymPy's own name rules. There, Q meant SymPy's assumptions object. The
+   table showed a definition "Q" as None, and "1/(2*Q)" as written. Now it
+   reads the names as SLiCAP does.
+
+#. **A large trace with a column of data.** A large trace whose data was a
+   2-D column, shape (n, 1), was drawn as a garbage line, or the plot
+   failed. Now it is drawn as it is.
+
+#. **Editing a trace set of a SLiCAP result.** In the Traces dialog an
+   existing trace set lost its sweep when it was edited: the limits, the
+   number of points and lin/log were not read back. Now they are. *Insert
+   Signal* also wrote ``variables=`` with an identity such as
+   ``{"laplace": "laplace"}`` for a SLiCAP result, whose signals are Python
+   names already. Now it assigns nothing there.
+
+#. **Editing an axis with other traces.** In the Axes dialog an existing
+   axis kept its x and y names and units when other traces were chosen.
+   A time axis then stayed "time [s]" over traces against frequency. Now a
+   loaded name or unit that the dialog would suggest for the loaded traces
+   follows the new choice. A name or unit you typed yourself stays. A
+   change of the traces also clears the scale factors of the axis.
+
+#. **A resized figure window.** A figure window kept the layout of the size
+   it opened with. Its margins and axes stayed fractions of that size. A
+   window made taller showed a short axis in the middle, with empty space
+   above and below. Now the figure is laid out again when its size changes.
+   A shared stack of axes stays closed. Pan and zoom keep the size, so they
+   keep the layout.
+
+#. **Rows of axes in the Figures dialog.** A row added to the grid of axes
+   squeezed the axis drop-downs. With four rows they overlapped. A row
+   removed and added again left the drop-downs far apart. Now every
+   drop-down keeps its height, and the window grows with the grid.
+
+Changes
+~~~~~~~
+
+#. **The signals of a swept transfer.** ``sl.sweepData()`` of a
+   ``doLaplace()``, ``doNumer()`` or ``doDenom()`` result, and the Traces
+   dialog, name the signals after what they are: ``H_s`` for the transfer,
+   ``N_s`` for its numerator and ``D_s`` for its denominator, at
+   s = j2πf. They were named ``laplace``, ``numer`` and ``denom``, after the
+   attributes of the result. A trace set written with ``laplace`` must use
+   ``H_s``. The attributes of the result keep their names. The hint of the
+   dialog writes the quantities as ``mag(H_s)``, ``dB(mag(H_s))``,
+   ``phase(H_s)`` and ``delay(H_s)``: dB applies to a magnitude.
+#. **The expression creator opens from the cell.** In the Traces dialog
+   every expression cell has a … button at its right edge. This holds for
+   the Y and X expressions of a trace and for the expression of a
+   measurement. The button opens the expression creator for that cell. The
+   :guilabel:`Create / Edit expression…` buttons below the tables are
+   removed. A double click on the cell still edits the text directly.
+#. **Editing an existing instruction edits it in place.** This holds for
+   the SLiCAP, NGspice, Traces, Axes and Figures dialogs, and for the system
+   run dialog. An instruction loaded with :guilabel:`Edit existing` (or
+   :guilabel:`Select …`) is replaced on its own line. It was appended as a
+   second definition. The rules:
+
+   - The name is fixed while editing. A new name is a new instruction, made
+     with :guilabel:`(new …)`.
+   - Earlier definitions of the same name are removed. Older files hold
+     such copies from the appending.
+   - A line that would use a name before its definition is refused. The
+     dialog names the line and disables OK.
+   - If the instruction holds parts the dialog cannot show, such as a
+     hand-added argument, a note says so. OK then writes it as the dialog
+     shows it.
+   - A new instruction that the edit needs goes directly above the edited
+     one. Examples are a new axis made in the Figures dialog and the line
+     that loads a specifications file.
+   - An axis edited with :guilabel:`Edit…` in a cell of the Figures dialog
+     is edited in place too.
+   - OK without a change leaves the instruction exactly as written.
+   - One Ctrl+Z undoes the whole edit.
+
+   A trace row loaded in the Traces dialog keeps its x, label and units as
+   written. The dialog no longer fills them with its suggestions, so an
+   instruction that leaves them to ``make_traces()`` stays that way.
+#. **Help on traces, axes and figures.** The GUI manual has a new chapter,
+   *Traces, axes and figures*. It explains the three dialogs, the names of
+   results and signals, expressions and goal functions, and editing. The
+   Traces, Axes and Figures dialogs have a help link at the top that opens
+   their section of it. The API user guide, page *Create plots*, has a new
+   section on the same functions in scripts: ``makeDataset()``,
+   ``make_traces()``, ``measure()``, ``traceAxis()``, ``sweepAxis()``,
+   ``pzAxis()`` and ``makeFigure()``, with two example figures. Its section
+   on derived traces used ``ngspice_instr2traces()`` and the ``names``
+   argument, which no longer exist, and now uses ``make_traces()``. The
+   reference has a new page for the module ``SLiCAPtraces``.
+#. **The plot window shows the file name of the figure.** It showed the
+   figure title. A window title cannot render LaTeX, so a title such as
+   ``$A_{f\infty}$`` appeared with its markup. The title is still drawn
+   above the plot, where it is rendered.
 
 Speed
 ~~~~~
 
-#. **Compiled programs are kept on disk.** The compiled program of a system
-   run is stored in the folder ``SLiCAP/cache`` in your home folder. The next
-   process that runs the same system loads it and does not compile. A changed
-   system has another program, so an old compile is never used.
+#. **Faster expression parsing.** SLiCAP's expression parser reads
+   netlists, parameter values and the expressions in reports. It no longer
+   imports all SymPy names again for every expression. It does that once.
+   Each parse is about 0.15 ms faster. A number or a short component value
+   parses 3 to 4 times faster. A long expression gains less: 1.2 times for
+   174 characters. ``makeCircuit()`` of a netlist with 401 elements is 2.4
+   times faster: 0.41 s instead of 0.98 s. ``makeCircuit()`` of the 221
+   netlists of the manual and the book examples is 1.45 times faster. The
+   results are identical.
 
-#. **Filter designs are executed once.** A design script in ``lib/`` was
-   executed again for every ``runSystem()`` and ``makeFilter()`` call. It is
-   now executed again only when a source file of the project has changed.
-   While it runs for a system analysis it writes no HTML pages.
+#. **Stepped NGspice results read much faster.** The raw-file parser
+   searched the rest of the file again for every step. Its time grew with
+   the square of the number of steps. Now it finds each block header with
+   one search. A transient with 100 steps (2000 points, 12 vectors, 19 MB)
+   is read in 13 ms instead of 424 ms. With 400 steps it takes 51 ms
+   instead of 6.7 s. A real 120-step NGspice transient is read in 11 ms
+   instead of 300 ms. The results are identical. The bias back-annotation
+   of the schematic editor now uses the same parser.
+
+#. **Faster plot construction.** A figure is now styled and laid out when
+   it is complete. In 6.4.8 every trace laid out and restyled every open
+   figure, the user's own matplotlib figures included.
+   ``defaultsPlot()`` still sets up every open figure when it is called.
+   The gain grows with the number of traces and points. One axis with 20
+   traces of 2.5 million points is built in 0.40 s instead of 3.8 s. Twelve
+   Bode figures with three traces each, kept open, take 3.5 s instead of
+   29 s. A Bode pair with five traces takes 0.32 s instead of 0.73 s. A
+   figure with one short trace takes about 10 ms longer: 0.034 s instead of
+   0.025 s. A trace of millions of points is reduced again only when its
+   visible part changes. A zoom or pan to the full view of a 10-million-point
+   trace, redraw included, takes 73 ms instead of 128 ms. In the book
+   examples and the manual, the data, limits, ticks, labels, fonts, legends
+   and texts are unchanged. The margins of some figures change. In 6.4.8
+   the last layout ran before the styling of the last trace. So a figure
+   whose last axis holds one trace was laid out for 10 pt labels instead of
+   12 pt. Such a figure now gets margins that fit its labels. This applies
+   to 103 of the 335 figures in the book examples and to 23 of the 48
+   figures in the manual. Their left margin grows by about 0.09 inch and
+   their bottom margin by 0.06 inch. Their plot area becomes about 1.5 %
+   narrower and lower. Smaller axes change more, typically 2 to 5 % of the
+   plot area and up to 10 %. There the ticks and the place of a "best"
+   legend follow the new plot area. In notebook mode (9 pt labels) the
+   margins become smaller instead. A legend or a text larger than its axis
+   now shapes the layout. Such a figure can change a lot.
+
+#. **A/B cursor box placed faster.** The read-out box goes to the corner
+   with the fewest drawn points. In 6.4.8 it counted every point of the
+   data. A click on a trace of 10 million points takes about 0.12 s instead
+   of 0.42 s. With three such traces it takes 0.14 s instead of 1.1 s. The
+   read-out values still come from the full data and are unchanged. The
+   box can land in another corner than in 6.4.8.
+
+#. **Faster import of LTspice and CSV data.** ``LTspiceData2Traces()``,
+   ``LTspiceAC2SLiCAPtraces()``, ``csv2traces()`` and ``Cadence2traces()``
+   no longer evaluate every number as an expression. A plain decimal number
+   is read as a float. Any other field is evaluated as before. Files of
+   200,000 lines are read 9 to 12 times faster. A two-column LTspice export
+   takes 0.14 s instead of 1.8 s. A four-column CSV file takes 0.36 s
+   instead of 3.7 s. The values are identical. A field named like an
+   internal variable of a reader, such as "i" or "f", no longer reads that
+   variable. In ``LTspiceData2Traces()`` such a header is now read as a
+   header. Before, the trace got one x value too many. In ``csv2traces()``
+   such a data field now raises NameError. In ``Cadence2traces()`` it is
+   read as an empty field.
+
+#. **Faster phase margin.** ``phaseMargin()`` finds the unity-gain
+   frequency from the numeric coefficients of the loop gain. It is about 3
+   times faster on the book examples. 148 loop gains take 2.3 to 2.5 s
+   instead of 7.5 to 8.2 s. The solver stops at a slightly different point
+   within its tolerance. On 365 test loop gains, results moved by up to
+   1.6e-14 relative. Where the magnitude of the loop gain crosses unity
+   with a very small slope, the unity-gain frequency can move by up to
+   1.1e-8 relative. The margin then moves by up to 5.5e-7 degrees. Neither
+   result is more accurate than the other. No margin shown with two
+   decimals changed in any case found.
+
+Additions
+~~~~~~~~~
+
+#. **System design.** Version 6.5 is the first version with system-level
+   design and analysis. SLiCAP models and simulates systems at the level of
+   their functions: blocks driven by clocks, connected by signals, drawn as
+   a system diagram in the schematic editor. A new part of the manual,
+   *System design*, describes it.
+
+   - **Files of a system run.** A page of the manual lists them: the run
+     script and its compiled form, the filter designs, the tick program, the
+     machine code and the results. It says where each file is, what writes
+     it and when it is written again.
+   - **Discrete-time mathematics** in ``SLiCAPmath``. These functions turn
+     a Laplace transfer function into a discrete-time one, with the sample
+     period ``Ts``:
+
+     - ``laplace2z()`` returns the z-domain transfer function.
+     - ``laplace2sections()`` realises it as a cascade of first-order and
+       second-order sections.
+     - ``coeffs2sections()`` does the same from numeric coefficients.
+     - ``sectionsZ()`` returns the z-domain transfer function of such a
+       cascade.
+     - ``coeffs2taps()`` returns the samples of the impulse response: the
+       taps of a FIR filter.
+     - ``z2fourier()`` returns the frequency response of a z-domain
+       transfer function.
+
+     For a numeric transfer, ``laplace2z()`` with the bilinear, "zoh" or
+     "foh" method and ``sectionsZ()`` return a product of first-order and
+     second-order factors. The factors keep their accuracy for a filter at
+     a low frequency compared with the sample rate. Expression texts read
+     SLiCAP names and scale factors. The z-domain variable is ``ini.z``.
+     The key ``z`` in the ``[math]`` section of ``SLiCAP.ini`` sets it. It
+     is ``z`` by default.
+   - **Filter designs**, ``createIIR()`` and ``createFIR()``, and their
+     response as the system run computes it, next to the response of their
+     Laplace transfer:
+
+     - ``FLT1 = sl.makeFilter("lib/<design>.py", Ts=..., params=...)``
+       makes the filter of a design script in ``lib/``. It runs the
+       script, so the filter is never out of date. It fixes the sample
+       period and the parameter values of the response. A stationary
+       filter keeps its own sample period. A non-stationary filter needs
+       the clock period. A wrong argument raises an error.
+     - *Instruction > Make filter…* on a system diagram writes this line.
+       Its dialog lists the design scripts of the project. It shows the
+       sample period of a stationary filter, greyed out. The parameter
+       values come from the parameter table of the instruction dialogs:
+       the sheet of a system diagram that runs the design, the specs, or
+       typed. ``sl.selectPars()`` accepts ``None`` as the circuit for
+       values without one. "Add instruction" stays disabled until every
+       value is given.
+     - The Traces dialog offers a filter as a source. It asks for the
+       domain and the range. It fills in the standard traces,
+       ``dB(mag(H_z))`` and ``dB(mag(H_s))``, or ``step`` in the time
+       domain, and its hint names the signals.
+     - ``sl.sweepData(FLT1, ...)`` gives the signals ``H_z``, the response
+       of the filter, and ``H_s``, that of its Laplace transfer, in the
+       frequency domain. ``mag()``, ``dB(mag())``, ``phase()`` and
+       ``delay()`` give the magnitude, the magnitude in dB, the phase and
+       the group delay. With ``sweepVar="t"`` it gives ``impulse``, divided
+       by Ts so that it lies on the analog impulse response, and ``step``.
+       These samples are drawn as points, unless the trace specification
+       gives a style.
+     - ``FLT1.H_s`` and ``FLT1.H_z`` are the Laplace transfer and the
+       z-transfer the run executes, with every parameter value
+       substituted. ``FLT1.Ts`` is the sample period of ``H_z``. The
+       z-transfer is a product of first-order and second-order factors.
+       For a non-stationary filter these factors are computed with 50
+       digits.
+     - The transfers combine like the ``laplace`` attribute of a SLiCAP
+       result. ``sl.sweepData()`` sweeps an expression in s, such as
+       ``FLT1.H_s + FLT2.H_s``, and gives it the signal ``H_s``.
+
+     The page *Response of a designed filter* describes it.
 
 SLiCAP version 6.4 release notes
 ================================
@@ -692,535 +791,6 @@ circuits, and makes the schematic editor ready for a long stable period:
 its menus are named by function, a selected group turns and mirrors as
 one, the labels of a turned component stay beside it, and a round of
 canvas fixes follows the first weeks of use.
-
-#. **Exact fractions in derivations.** The formatter methods ``eqn()``,
-   ``eqnInline()``, ``expr()`` and ``matrixEqn()`` of the LaTeX and RST
-   formatters, and the functions ``exprLatex()``, ``roundN()`` and
-   ``rational2float()``, have an argument ``intlen``. A rational coefficient
-   whose numerator and denominator have at most ``intlen`` digits is shown
-   as a fraction, for instance :math:`\frac{1}{2}` and :math:`\frac{1}{4}`
-   in a derivation, while longer ones become floats. The default ``0`` keeps
-   the earlier behaviour: all rational coefficients are shown as floats.
-
-#. **Several equations in one display.** The LaTeX and RST formatters have
-   the method ``eqns(pairs, label="", order=None, intlen=0)``. It shows a
-   list of (left-hand side, right-hand side) pairs as one numbered display,
-   one equation per line, aligned on the equal sign, for instance the
-   solution of a set of equations: ``eqns(solution.items())``.
-
-#. **Converted variables in lower case.** The differential-mode and
-   common-mode variables, detectors, references and noise sources of a
-   balanced circuit carry the suffixes ``_d`` and ``_c``, in lower case like
-   the conversion types ``dd``, ``dc``, ``cd`` and ``cc``: the pair
-   ``V_outP``, ``V_outN`` becomes ``V_out_d`` and ``V_out_c`` (it was
-   ``V_out_D`` and ``V_out_C``). A detector given as a pair is renamed
-   automatically, so scripts that pass pairs need no change; scripts that use
-   the converted names themselves must use the lower-case suffixes.
-
-#. **Names with several subscripts.** A name with several subscript parts,
-   such as ``V_in_d`` or ``I_noise_R1``, is displayed with its parts
-   separated by commas, each part upright when it holds a letter:
-   :math:`V_{\mathrm{in},\mathrm{d}}`. It was shown as
-   :math:`V_{in d}`, italic and with the parts run together.
-
-#. **Analyses with a conversion type use the complete converted matrix.**
-   All instructions other than ``doMatrix()`` now compute with the complete
-   converted matrix, the conversion blocks included. The conversion type
-   selects the mode of the source (second letter) and of the detector (first
-   letter): ``dd`` and ``cc`` give the differential-mode and common-mode
-   results, ``dc`` and ``cd`` the conversion transfers, which were not
-   available before. The new keyword argument ``use_submatrix=True`` (all
-   instructions, and the analysis dialog of the schematic editor) restores
-   the earlier behaviour for ``dd`` and ``cc``: the analysis of the
-   differential-mode or common-mode equivalent network alone. For fully
-   balanced circuits the transfers do not change. Results that do change:
-   the transfers of circuits that are not fully balanced (they now include
-   the mode conversion), and ``doPoles()``, ``doZeros()`` and
-   ``doStateSpace()`` with ``dd`` or ``cc``, which now include the poles of
-   both modes unless ``use_submatrix=True`` is given.
-
-#. **Controlled sources with node references.** The schematic editor has two
-   new symbols, ``VCVS-ref`` and ``VCCS-ref``: a voltage-controlled voltage
-   or current source with only its output terminals. The controlling nodes
-   are entered as references (ref 1: + node, ref 2: - node), so that the
-   controlling voltage can be taken anywhere in the drawing without wires.
-   The netlist line is the same as that of ``VCVS`` and ``VCCS``.
-
-#. **Bug fixes.**
-
-   - The orthogonality test of a balanced circuit (attribute
-     ``orthogonal`` of a result with a conversion type) returns ``False``
-     whenever the block ``M_dc`` or ``M_cd`` has an entry that is not
-     identically zero. For a symbolic entry such as ``C_1*s/2 - 1/(4*R_2)``
-     it returned ``None``.
-   - The conversion matrix of a balanced circuit is exact. Its entries 1/2
-     were Python floats, so that every symbolic converted matrix carried
-     floats, for instance ``0.5/R_1`` instead of :math:`\frac{1}{2R_1}`. The
-     results were numerically the same.
-
-   - ``convtype='dc'`` and ``convtype='cd'`` return the right blocks of the
-     converted matrix again. Version 6.0 had swapped them: ``dc`` returned
-     the common-mode equations in the differential-mode variables, the block
-     of ``cd``. ``dc`` now returns the differential-mode equations in the
-     common-mode variables, the path by which a common-mode stimulus
-     produces a differential-mode response, as the manual states. Analyses
-     with ``dd`` and ``cc``, the orthogonality test and the loop gain types
-     were not affected.
-   - Roots are displayed as roots again. The rounding of expressions for
-     display (``roundN()``) converted every rational number into a float,
-     the exponent of a root included, so that, for instance, the coupling
-     term ``k*s*sqrt(L_a*L_b)`` of coupled inductors was shown as
-     ``(L_a L_b)^0.5``. The exponents 1/n and -1/n of roots are now kept.
-     Other rational exponents, such as 41/50, and rational coefficients are
-     still shown as floats. The computations were not affected.
-   - The LaTeX table of symbolic poles and zeros (``pz()`` of the LaTeX
-     formatter) typesets the roots as mathematics again. The roots were
-     passed to the table as LaTeX text, in which every underscore was
-     escaped, so that, for instance, ``C_2`` was printed as ``C\_{2}``. The
-     column of symbolic roots is now headed :math:`s` [rad/s] or
-     :math:`s` [Hz], for poles and zeros alike. All headers of the table are
-     set as mathematics, with upright units, so that they keep their shape
-     in an italic environment such as an example.
-   - The Design data panel lists the results of ``doMatrix()`` with
-     ``method="tc"``: ``Nr``, ``Cr``, ``Rr`` and ``reactances`` appear under
-     the result, next to ``M``, ``Iv`` and ``Dv``.
-
-#. **Group rotate and mirror.** R and M on a selection of several items
-   turn or mirror them as one, about the grid point nearest the centre of
-   the selection. The wires that stay behind follow the moved pins. A
-   single selected item turns or mirrors in place, as before.
-
-#. **Menus named by function.** The schematic editor's *Place* and *Draw*
-   menus are replaced by four menus that say what their items do.
-   *Circuit* holds what reaches the netlist: symbol, wire, net label,
-   junction, library, subcircuit symbol, parameters, source, detector
-   and loop gain reference, model definition. *Insert* holds the objects
-   that exist elsewhere and follow the runs: the figures and LaTeX
-   snippets of the Design data, image files, and on a poster the drawings
-   of the project. *Draw* holds the hand-made annotation that nothing
-   updates: shapes, text, hyperlinks and typed LaTeX. *Document* holds
-   the page: the document properties block and the border. The entries
-   for the Design data's objects are called *Figure from design data*
-   and *LaTeX from design data*; the typed one is *LaTeX text*. The symbol editor's *Place* menu is now *Symbol*. The shortcuts
-   are unchanged.
-
-#. **Labels of turned and mirrored components.** The labels of a
-   component keep their column beside the symbol when it is turned, and
-   move to its other side when it is mirrored, as if the symbol stood
-   upright. They turned with the symbol, so the column became a row of
-   overlapping texts on every turned component. A label moved by hand
-   keeps its place relative to the symbol's footprint. The file stores
-   the label offsets in this new meaning and marks it; older files are
-   converted when they are read, so nothing moves in an existing
-   schematic.
-
-#. **Canvas fixes from the test round of 21 October.**
-
-   - Ctrl+A selects everything on the canvas: the components, wires and
-     annotations.
-   - Ctrl+click on a selected item takes it out of the selection.
-   - R and M turn and mirror a pasted group before it is placed, about
-     the point under the cursor.
-   - A group dragged by one of its wires keeps the component labels on
-     their components. They were moved twice.
-   - The junction dots follow a dragged component or group. They jumped
-     to their place only at the drop.
-   - A junction dragged off a component pin shows the bridge to the pin
-     while dragging, as a wire end does.
-   - A LaTeX fragment is drawn with exact glyph boxes, so the raised A
-     of ``\LaTeX`` no longer sticks out of its box, and its selection
-     frame lies inside its repaint rectangle. Dragging one left ghosts
-     and a hole in the grid.
-   - The schematic tab that comes to the front takes the keyboard. A
-     paste after a tab click went to the hidden schematic, where it
-     waited for a click, and Escape could not cancel it.
-
-Version 6.4.1
--------------
-
-#. **Faster opening of a schematic with LaTeX rendering.** A schematic
-   opened for the first time, for instance in a cloned project, has an
-   empty render cache. Its LaTeX labels, tables and blocks are now
-   rendered together, in one pdflatex run and one dvisvgm run. Before,
-   each of them took its own pair of runs, about 0.4 s. A schematic with
-   25 labels took about 10 s to open, with the window frozen. It now
-   takes about 1 s. The labels look the same as before. An existing
-   render cache stays valid. LaTeX fragments are still rendered one by
-   one. An equation number in a fragment would otherwise depend on the
-   fragments before it.
-
-#. **A poster follows its drawings.** A poster places schematics and other
-   posters by their file name, so it follows those files. When a poster
-   opens, the drawings that changed since their last export are exported
-   again and shown. The same happens when you save such a drawing in
-   another tab, and before :menuselection:`File --> Export`. Before, a
-   poster showed the old exports until the instruction file ran
-   ``updateImages()``. A drawing that cannot be exported keeps its previous
-   image, and a message names it.
-
-#. **An install no longer exports the images again.** An image is exported
-   again only when one of its sources changed: the schematic, its sidecars,
-   the operating-point results or the linked images. A new version of
-   SLiCAP therefore leaves the figures of a book as they are, until you
-   change their drawings. ``updateImages(..., force=True)`` exports them on
-   request. The netlist still counts SLiCAP itself. ``makeCircuit()``
-   rebuilds it once after an install, so that a correction of the
-   netlister reaches it.
-
-#. **Bug fix.** Choosing a drawing to place on a poster switched the
-   editor's log to the log file of that drawing. The log now stays with
-   the poster.
-
-#. **One drag for everything on the canvas.** A component, a group, a
-   wire moved by its body, a label of a component and a net label were
-   dragged by four different mechanisms, each with its own rules. They
-   are now one gesture of the schematic editor. The rules are the same
-   for every drag: the attached wires and junction dots follow, a pin
-   or wire end pulled off a pin shows and gets a bridge wire, and the
-   move is one undo step. Three things changed as a result. A wire
-   moved by its body takes a wire that ends on its interior with it,
-   where it was left behind before. Moving a net label can be undone.
-   A group whose wires were merged at the drop stays selected. The
-   cursor is the arrow during every drag, where a group showed the
-   cross.
-
-#. **The command block is gone.** The schematic editor once had a text
-   block for raw netlist lines. It lost its menu entry long ago, no
-   schematic was found that holds one, and the parameter, model and
-   analysis blocks cover what it did. Its remains are removed from the
-   editor, the file format and the netlister.
-
-#. **Bug fix: ground overrides a net name.** A net that you had named and
-   then connected to a ground symbol kept its name on the schematic, and
-   stayed renamable, while the netlist already used node 0. The wires of
-   such a net now show the name 0 and are locked, as the wires of a net
-   with a port symbol were. A ground on the same net as a port wins.
-   Removing the ground gives the net its name back.
-
-#. **Bug fix: a saved file updates the tab that shows it.** Saving a
-   schematic under the name of a file that is open in another tab, after
-   the overwrite warning, left that tab showing the old drawing. The tab
-   now reloads the file.
-
-Version 6.4.2
--------------
-
-#. **A net name belongs to one segment.** A net name used to be copied
-   onto every segment of its net, and only the net-label dialog kept the
-   copies in step. Deleting a middle segment left two drawn nets that the
-   netlist still joined by their common name. Renaming one part and
-   reconnecting showed two names until a double-click. The name now lives
-   on the segment you named, where its label is. When a net falls apart,
-   the part with the label keeps the name and the other part gets a
-   number. Deleting the labelled segment removes the name. Joining two
-   named nets opens a dialog that asks which name the net keeps, with
-   Undo to revert the connection. A netlist of a net with two names is
-   refused, which can only happen in a file written before this version.
-   Typing a net name checks "Display net name on schematic".
-
-Version 6.4.3
--------------
-
-#. **Bug fix: the first save of a subcircuit.** The Create Subcircuit
-   dialog opened by Save keeps the name read-only, so that Save keeps the
-   name and only settles the node order. On the first save there is no
-   name yet, and the empty field could not be filled. The name is now
-   editable whenever the subcircuit has none.
-
-Version 6.4.4
--------------
-
-#. **selectPars().** The new function ``selectPars(cir, specList,
-   circuit=[...], specs=[...], user={...})`` returns a ``pardefs``
-   dictionary with the parameters named per source: the definition of the
-   circuit, the value of the specification item with the same symbol, or a
-   value given in the call. Parameters not named stay undefined. The
-   circuit definitions and the specification values are read when the
-   instruction runs, so a value a design script writes to the specification
-   CSV is used by the next analysis. A parameter named under two sources, a
-   circuit parameter without a definition and a specification without a
-   value raise an error that names the parameter. The circuit may also be
-   the file name of an NGspice circuit; its ``.param`` definitions are then
-   the circuit source, and the ``params`` argument of the NGspice analyses
-   accepts the returned dictionary next to the list of pairs.
-
-#. **Parameter substitution in the instruction dialog.** The pardefs group
-   of the SLiCAP instruction dialog lists every parameter of the circuit
-   and asks per row where its value comes from: undefined, circuit, specs
-   or user. Positions without a value are greyed out. "Set all to" applies
-   *specs first*, *circuit first* or *all undefined* to every row, and the
-   preset the dialog opens in is a preference. The emitted call is
-   ``pardefs='circuit'`` or no ``pardefs`` where that says the same, and
-   ``pardefs=sl.selectPars(...)`` otherwise. The table of value literals,
-   with its "Load circuit definitions" button, is gone: it copied values
-   into the file at compose time. The NGspice instruction dialog has the
-   same table in place of its ordered parameter list, without the
-   *undefined* position: *circuit* is the ``.param`` definition from the
-   schematic, and only rows that take a specification or a user value
-   reach the ``params`` argument.
-
-#. **Instruction files and the main script.** The manual describes how
-   GUI-generated instruction files and a designer's own script work
-   together: instruction files are self-contained steps owned by the GUI,
-   the main script imports them and computes between them, and the
-   specification CSV carries values from the script to the next step.
-
-#. **Bug fix: circuit object in snippets.** The snippet dialog emitted the
-   literal ``cir`` for the element data, parameter definitions and
-   undefined parameters tables, whether or not the instruction file
-   defined it. It now offers the circuit objects the file defines. The
-   Result list no longer accepts typed names, for the same reason.
-
-#. **Snippet dialog wording and manual.** The kind "Text output (txt file
-   + include)" is called "Text output". The manual has a page on snippets
-   that explains the two lines it emits.
-
-Version 6.4.5
--------------
-
-#. **Bug fix: crash after the net-name dialog.** Joining two named nets
-   and choosing the name could end in a segmentation fault at the next
-   repaint, not every time. The wire that lost its name hid its label, and
-   the label is part of the wire's bounding rectangle. The change was not
-   announced to the scene index, so when the merge that follows removed
-   that wire, a stale entry stayed behind. The wire now announces every
-   label change before it happens.
-
-#. **Bug fix: a chosen net name could disappear.** When the connecting
-   wire lay exactly over the segment that carried the chosen name, the
-   duplicate removal dropped whichever segment came second, the owner
-   included, and the net had no name left. The segment that carries a name
-   is now the one that stays.
-
-Version 6.4.6
--------------
-
-#. **Bug fix: a percent sign in a specification description.** The text
-   cells of the LaTeX tables, among them the description of a
-   specification, escaped only the underscore. A ``%`` in a description
-   started a LaTeX comment that swallowed the rest of the row and the
-   whole next row. A text cell is now text with inline maths: outside
-   ``$...$`` spans the characters ``%``, ``&``, ``#`` and ``_`` are
-   escaped, unless they are escaped already, and a ``$...$`` span is
-   passed to LaTeX unchanged. "Output voltage at $I_{max}$" renders with
-   its subscript, and "0.1% of final value" renders as typed. An unclosed
-   ``$`` is shown as text.
-
-#. **Boltzmann's constant is a circuit parameter.** The thermal-noise model
-   of a resistor uses ``k``. The netlist never names it, so the circuit did
-   not list it: ``k`` was inserted at execution time, just before the
-   parameter substitution. ``pardefs='circuit'`` therefore substituted it,
-   but the instruction dialog and ``selectPars()`` never saw it, and a
-   ``selectPars()`` dict always left it symbolic. The circuit now claims
-   ``k`` for every resistor with a non-zero ``noisetemp``, like ``T``. It
-   appears in ``parDefs``, in the parameter tables and in the instruction
-   dialog, where it can be set to circuit, specs, user or undefined. A
-   ``.param k=...`` in the netlist still wins.
-
-#. **Bug fix: the instruction dialog showed an outdated circuit.** The
-   circuit data for the dialog were built once per schematic and kept for
-   the whole session. Parameters deleted from the schematic were still
-   offered. The circuit is now rebuilt every time the dialog opens.
-
-#. **Unsaved schematic changes before an instruction.** The instruction
-   dialogs netlist the schematic file on disk, so an unsaved edit is not in
-   what they offer. A schematic with unsaved changes now asks to be saved
-   first, the same rule as Run.
-
-#. **Row colour of LaTeX tables in the snippet dialog.** The table methods
-   of the LaTeX formatter take ``color``, but the snippet dialog left it at
-   its default. A **Row colour** field now offers the colours of
-   ``preambuleSLiCAP.tex`` and ``none``. The default ``myyellow`` emits no
-   argument, ``none`` emits ``color=None``, another choice its name. The
-   field appears only for methods that take a colour, never for RST.
-
-#. **One editor for the stimuli of an NGspice source.** The Properties
-   dialog of an independent source on an NGspice schematic showed the
-   rows ``value``, ``ac`` and ``tran`` next to the button that opens the
-   **Source stimuli** dialog. Both edited the same stimuli. The rows are
-   gone. The Properties dialog keeps the refdes, the orientation, the
-   symbol and the operating-point check-box. The **Source stimuli** dialog
-   sets the DC value, the AC magnitude and phase, and the transient
-   waveform, each with its own **Show** check-box for the canvas label.
-   The DC value serves every analysis, so its field is named **DC VALUE**.
-   A double-click on a dc, ac or tran label of a source on an NGspice
-   schematic opens that dialog too.
-   A source saved by an earlier version is converted when the schematic
-   is loaded: its ``value`` becomes the DC value, the ``?`` reminder of an
-   unset value is dropped, and the schematic's frozen symbol cache is
-   updated at the next save.
-
-#. **The netlist extension names the dialect.** A SLiCAP schematic
-   ``sch/x.slicap_sch`` now writes ``cir/x.slicap_cir``, an NGspice
-   schematic ``sch/x.spice_sch`` writes ``cir/x.spice_cir``. Both wrote
-   ``cir/x.cir`` before. A project with a SLiCAP and an NGspice schematic
-   of the same name then ran NGspice on the SLiCAP netlist, whichever was
-   written last. A netlist written by hand keeps ``.cir``, in either
-   dialect. ``makeCircuit()`` accepts ``.slicap_cir`` next to ``.cir``. An
-   NGspice instruction names the circuit, as before: ``sl.op("x")`` runs
-   ``cir/x.spice_cir``, else ``cir/x.cir``. The old ``cir/x.cir`` of a
-   schematic stays behind as a dead file.
-
-#. **The netlist step of an NGspice schematic is explicit.** An NGspice
-   instruction no longer regenerates the netlist when the schematic is
-   newer. The line ``sl.makeCircuit("sch/x.spice_sch")`` in the
-   instruction file writes the netlist, as a circuit object does for a
-   SLiCAP circuit; the manual's example already had it. The schematic
-   editor's Instruction menu has **Create netlist…**, which appends that
-   line, and an NGspice instruction or control section can only be added
-   when the instruction file has it. The instruction functions report a
-   missing netlist with the line to add.
-
-#. **Every parameter an NGspice netlist needs is listed.** The parameter
-   table of the NGspice instruction dialog listed the ``.param``
-   definitions only. A schematic with ``R1 out 1 {R_s}`` and no ``.param``
-   showed an empty table. The table now lists every name used in an
-   element value, a source stimulus or a ``.param`` expression. A name
-   without a ``.param`` has no *circuit* position and takes its value from
-   the specs, else from the user. The NGspice functions check the deck
-   before the run and name every parameter that is still undefined,
-   instead of leaving the search to the NGspice log.
-
-#. **Bug fix: operating-point annotation read the wrong netlist.** The
-   schematic editor takes the net names of an operating-point run from the
-   netlist that produced the raw file. It asked for ``cir/<stem>.cir`` by
-   name, while an NGspice schematic now runs ``cir/<stem>.spice_cir``. It
-   now uses the same lookup as the run: ``.spice_cir``, else the
-   hand-written ``.cir``.
-
-#. **Bug fix: netlist snippet from the Browse button.** ``ltx.netlist()``
-   and ``rst.netlist()`` take a file name in the project's cir folder and
-   add the folder themselves. The snippet dialog's Browse button filled an
-   absolute path, so the snippet pointed nowhere. For a netlist snippet
-   Browse now opens the cir folder and fills the file name only. A path
-   with a directory part is refused there. A snippet from any other file
-   still takes a full path.
-
-#. **updateImages() takes the schematic file.** ``sl.updateImages()``
-   accepted a bare circuit name and looked it up as ``sch/<name>.slicap_sch``,
-   then ``sch/<name>.spice_sch``, then a poster. With a SLiCAP and an
-   NGspice schematic of one name it silently took the SLiCAP one. It now
-   takes the file: ``"sch/<name>.slicap_sch"``, ``"sch/<name>.spice_sch"``
-   or ``"posters/<name>.slicap_poster"``. A circuit object made from a
-   ``.slicap_sch`` is still accepted, it carries that file. A bare name
-   raises a ``ValueError`` that names the three forms. Instruction files
-   with ``sl.updateImages("<name>")`` must be changed to the file.
-
-#. **Update schematic images moved to the main Instruction menu.** The
-   entry lived on the schematic tab's Instruction menu and emitted only
-   the active schematic. It now lives on the main menu and offers every
-   drawing of the project: the schematics of ``sch/`` and ``lib/`` and the
-   posters. Each pick appends one ``sl.updateImages("<file>")`` line. A
-   line the file already has is not repeated.
-
-#. **A drawing name is unique in a project.** Every drawing, a schematic
-   in ``sch/`` or ``lib/`` or a poster, writes ``img/<name>.svg`` and
-   ``.pdf`` into the one ``img/`` folder. Two drawings with one name, for
-   instance ``amp.slicap_sch`` and ``amp.spice_sch``, overwrote each
-   other's images, and the last export won without a message. New poster,
-   Save as and the subcircuit save now refuse a name that another drawing
-   of the project has, and name that drawing. Existing files are not
-   touched. A project with two drawings of one name should rename one of
-   them.
-
-#. **Schematic properties: the subcircuit box.** Its text read "Save this
-   schematic as a SLiCAP subcircuit (.lib)". The box applies to both
-   dialects, and the file is ``.slicap_lib`` or ``.spice_lib``. It now
-   reads "Save this schematic as a subcircuit".
-
-#. **Snippet dialog: the Expression list.** For ``eqn``, ``eqnInline`` and
-   ``expr`` the dialog offered only ``<name>.laplace``, and only for the
-   results of ``doLaplace()``, ``doNumer()``, ``doDenom()`` and ``doDC()``.
-   A ``doTime()`` or ``doNoise()`` result was never offered. The list now
-   comes from the Design data of the file's last run: every expression
-   attribute of every result, and every variable that holds an expression.
-   The list is empty until the file has run. The field stays editable.
-
-#. **Insert → LaTeX snippet file…** places a LaTeX snippet file of the
-   project (``tex/SLiCAPdata/``) on a schematic or poster. The item
-   follows the file: it re-renders after a run, when the drawing opens,
-   before an export and with ``updateImages()``, so a snippet written by
-   a script outside the GUI stays up to date too. A missing file gives a
-   warning, not an error. Insert → LaTeX from design data…, which places
-   a snippet object by name, is unchanged.
-
-#. **Listing snippets hold the text of the file.** ``file()`` and
-   ``netlist()`` of the LaTeX and RST formatters wrote a path into the
-   snippet, as ``\lstinputlisting`` or ``literalinclude``. LaTeX and
-   Sphinx resolve such a path from the folder of the document, which
-   differs per report: a book has its main document above the chapter
-   folders. The snippet now holds the lines of the file as a
-   ``lstlisting`` environment or a ``code-block``, read when the run
-   happens. It compiles from any folder, and the listing is the file as
-   it was at the last run. The line range and the first line number work
-   as before; ``lineRange`` also takes ``"3"`` and ``"1-2, 8-10"``. A
-   file that cannot be read stops the run with a clear message. In the
-   snippet dialog, Browse for a file starts in the project folder and
-   stores the project-relative path. Its *Listing style* field offers
-   SLiCAP's listing styles, ``slicap`` and ``latex``, before the
-   languages: a style carries the colours of the preamble, a bare
-   language such as ``python`` does not.
-
-#. **Bug fix: the Border dialog gave portrait only.** Its Format row had
-   no Landscape box, so a paper format always set the portrait size and
-   a landscape poster could not be made from the border. The box is
-   there now, for paper formats, and the dialog opens on the format of
-   the present border.
-
-#. **Bug fix: makeCircuit() of an NGspice subcircuit schematic.** A
-   ``.spice_sch`` saved as a subcircuit exports ``lib/<name>.spice_lib``
-   and no circuit netlist. ``makeCircuit()`` nevertheless made the HTML
-   circuit page and printed ``could not open 'cir/<name>.spice_cir'``. It
-   now skips the page and returns ``None``, as for a ``.slicap_sch``
-   subcircuit.
-
-#. **Bug fix: "Create the netlist first" with the netlist line present.**
-   The NGspice instruction dialog reads the netlist lines from the
-   instruction file. The file inventory kept one entry per first argument,
-   so ``sl.updateImages("sch/x.spice_sch")`` hid the earlier
-   ``sl.makeCircuit("sch/x.spice_sch")`` of the same schematic. Bare calls
-   are now identified by function and argument together.
-
-#. **Simulation settings from parameters.** A numeric argument of an
-   NGspice analysis, the stop time of ``tran()``, a frequency limit of
-   ``ac()`` or ``noise()``, the limits of ``dc()``, the start, stop and
-   number of steps of a ``lin`` or ``log`` ``step``, may name a parameter
-   instead of a number. The run resolves
-   it from the ``.param`` definitions of the netlist with the ``params``
-   argument on top, so the value comes from the circuit, the specs or a
-   user value through ``selectPars()``, like a component value. The value
-   is read when the line runs. A parameter without a value stops the run
-   before NGspice starts, with a message that names it. The limits of
-   ``sweepData()`` may name a parameter of the result in the same way. In
-   the NGspice instruction dialog every setting field has a source
-   selector, *manual*, *circuit* or *specs*, and for a parameter source a
-   list of the parameters with a numeric value, from the netlist or from
-   the chosen spec file, with the value of the chosen one shown. A spec parameter the netlist does not have gets a
-   row in the parameter table, so ``params`` passes it with the run. The
-   sweep limits of the Traces dialog offer the circuit parameters of the
-   result and every numeric item of the spec file. A specification the
-   instruction did not select is passed to the sweep with its own
-   ``params`` argument. The sweep fields of the Traces and the Axes
-   dialogs open empty, and all three values are required.
-   The start, stop and number of steps of a SLiCAP ``stepdict`` resolve
-   from the ``pardefs`` of the instruction in the same way, and the
-   stepping fields of both instruction dialogs offer the parameters.
-
-Version 6.4.7
--------------
-
-#. **A schematic moves with its subcircuit box.** A schematic saved in
-   ``sch/`` and then ticked as a subcircuit got its package in ``lib/``
-   and left the ``sch/`` file behind: two drawings of one name, which
-   the unique-name rule refuses to save, so Save failed and a project
-   switch could not proceed. The next save now moves the schematic:
-   into ``lib/`` when the box is ticked, back into ``sch/`` when it is
-   unticked. A question before the save names the files that the move
-   removes and says that the drawing is moved, not copied; Cancel
-   leaves everything as it is. The old file goes with its sidecars, and
-   on the way back the library file too. A drawn block symbol is kept.
-   Save as under another name still copies. A poster that shows the
-   schematic finds it at the new place.
 
 Version 6.4.8
 -------------
@@ -1568,6 +1138,538 @@ Additions
    it is a second-order section, which can also be a band-pass or a
    band-stop. ``transferFunc(expr)`` turns a transfer function typed as
    text in SLiCAP notation into an expression in ``ini.laplace``.
+
+Version 6.4.7
+-------------
+
+#. **A schematic moves with its subcircuit box.** A schematic saved in
+   ``sch/`` and then ticked as a subcircuit got its package in ``lib/``
+   and left the ``sch/`` file behind: two drawings of one name, which
+   the unique-name rule refuses to save, so Save failed and a project
+   switch could not proceed. The next save now moves the schematic:
+   into ``lib/`` when the box is ticked, back into ``sch/`` when it is
+   unticked. A question before the save names the files that the move
+   removes and says that the drawing is moved, not copied; Cancel
+   leaves everything as it is. The old file goes with its sidecars, and
+   on the way back the library file too. A drawn block symbol is kept.
+   Save as under another name still copies. A poster that shows the
+   schematic finds it at the new place.
+
+Version 6.4.6
+-------------
+
+#. **Bug fix: a percent sign in a specification description.** The text
+   cells of the LaTeX tables, among them the description of a
+   specification, escaped only the underscore. A ``%`` in a description
+   started a LaTeX comment that swallowed the rest of the row and the
+   whole next row. A text cell is now text with inline maths: outside
+   ``$...$`` spans the characters ``%``, ``&``, ``#`` and ``_`` are
+   escaped, unless they are escaped already, and a ``$...$`` span is
+   passed to LaTeX unchanged. "Output voltage at $I_{max}$" renders with
+   its subscript, and "0.1% of final value" renders as typed. An unclosed
+   ``$`` is shown as text.
+
+#. **Boltzmann's constant is a circuit parameter.** The thermal-noise model
+   of a resistor uses ``k``. The netlist never names it, so the circuit did
+   not list it: ``k`` was inserted at execution time, just before the
+   parameter substitution. ``pardefs='circuit'`` therefore substituted it,
+   but the instruction dialog and ``selectPars()`` never saw it, and a
+   ``selectPars()`` dict always left it symbolic. The circuit now claims
+   ``k`` for every resistor with a non-zero ``noisetemp``, like ``T``. It
+   appears in ``parDefs``, in the parameter tables and in the instruction
+   dialog, where it can be set to circuit, specs, user or undefined. A
+   ``.param k=...`` in the netlist still wins.
+
+#. **Bug fix: the instruction dialog showed an outdated circuit.** The
+   circuit data for the dialog were built once per schematic and kept for
+   the whole session. Parameters deleted from the schematic were still
+   offered. The circuit is now rebuilt every time the dialog opens.
+
+#. **Unsaved schematic changes before an instruction.** The instruction
+   dialogs netlist the schematic file on disk, so an unsaved edit is not in
+   what they offer. A schematic with unsaved changes now asks to be saved
+   first, the same rule as Run.
+
+#. **Row colour of LaTeX tables in the snippet dialog.** The table methods
+   of the LaTeX formatter take ``color``, but the snippet dialog left it at
+   its default. A **Row colour** field now offers the colours of
+   ``preambuleSLiCAP.tex`` and ``none``. The default ``myyellow`` emits no
+   argument, ``none`` emits ``color=None``, another choice its name. The
+   field appears only for methods that take a colour, never for RST.
+
+#. **One editor for the stimuli of an NGspice source.** The Properties
+   dialog of an independent source on an NGspice schematic showed the
+   rows ``value``, ``ac`` and ``tran`` next to the button that opens the
+   **Source stimuli** dialog. Both edited the same stimuli. The rows are
+   gone. The Properties dialog keeps the refdes, the orientation, the
+   symbol and the operating-point check-box. The **Source stimuli** dialog
+   sets the DC value, the AC magnitude and phase, and the transient
+   waveform, each with its own **Show** check-box for the canvas label.
+   The DC value serves every analysis, so its field is named **DC VALUE**.
+   A double-click on a dc, ac or tran label of a source on an NGspice
+   schematic opens that dialog too.
+   A source saved by an earlier version is converted when the schematic
+   is loaded: its ``value`` becomes the DC value, the ``?`` reminder of an
+   unset value is dropped, and the schematic's frozen symbol cache is
+   updated at the next save.
+
+#. **The netlist extension names the dialect.** A SLiCAP schematic
+   ``sch/x.slicap_sch`` now writes ``cir/x.slicap_cir``, an NGspice
+   schematic ``sch/x.spice_sch`` writes ``cir/x.spice_cir``. Both wrote
+   ``cir/x.cir`` before. A project with a SLiCAP and an NGspice schematic
+   of the same name then ran NGspice on the SLiCAP netlist, whichever was
+   written last. A netlist written by hand keeps ``.cir``, in either
+   dialect. ``makeCircuit()`` accepts ``.slicap_cir`` next to ``.cir``. An
+   NGspice instruction names the circuit, as before: ``sl.op("x")`` runs
+   ``cir/x.spice_cir``, else ``cir/x.cir``. The old ``cir/x.cir`` of a
+   schematic stays behind as a dead file.
+
+#. **The netlist step of an NGspice schematic is explicit.** An NGspice
+   instruction no longer regenerates the netlist when the schematic is
+   newer. The line ``sl.makeCircuit("sch/x.spice_sch")`` in the
+   instruction file writes the netlist, as a circuit object does for a
+   SLiCAP circuit; the manual's example already had it. The schematic
+   editor's Instruction menu has **Create netlist…**, which appends that
+   line, and an NGspice instruction or control section can only be added
+   when the instruction file has it. The instruction functions report a
+   missing netlist with the line to add.
+
+#. **Every parameter an NGspice netlist needs is listed.** The parameter
+   table of the NGspice instruction dialog listed the ``.param``
+   definitions only. A schematic with ``R1 out 1 {R_s}`` and no ``.param``
+   showed an empty table. The table now lists every name used in an
+   element value, a source stimulus or a ``.param`` expression. A name
+   without a ``.param`` has no *circuit* position and takes its value from
+   the specs, else from the user. The NGspice functions check the deck
+   before the run and name every parameter that is still undefined,
+   instead of leaving the search to the NGspice log.
+
+#. **Bug fix: operating-point annotation read the wrong netlist.** The
+   schematic editor takes the net names of an operating-point run from the
+   netlist that produced the raw file. It asked for ``cir/<stem>.cir`` by
+   name, while an NGspice schematic now runs ``cir/<stem>.spice_cir``. It
+   now uses the same lookup as the run: ``.spice_cir``, else the
+   hand-written ``.cir``.
+
+#. **Bug fix: netlist snippet from the Browse button.** ``ltx.netlist()``
+   and ``rst.netlist()`` take a file name in the project's cir folder and
+   add the folder themselves. The snippet dialog's Browse button filled an
+   absolute path, so the snippet pointed nowhere. For a netlist snippet
+   Browse now opens the cir folder and fills the file name only. A path
+   with a directory part is refused there. A snippet from any other file
+   still takes a full path.
+
+#. **updateImages() takes the schematic file.** ``sl.updateImages()``
+   accepted a bare circuit name and looked it up as ``sch/<name>.slicap_sch``,
+   then ``sch/<name>.spice_sch``, then a poster. With a SLiCAP and an
+   NGspice schematic of one name it silently took the SLiCAP one. It now
+   takes the file: ``"sch/<name>.slicap_sch"``, ``"sch/<name>.spice_sch"``
+   or ``"posters/<name>.slicap_poster"``. A circuit object made from a
+   ``.slicap_sch`` is still accepted, it carries that file. A bare name
+   raises a ``ValueError`` that names the three forms. Instruction files
+   with ``sl.updateImages("<name>")`` must be changed to the file.
+
+#. **Update schematic images moved to the main Instruction menu.** The
+   entry lived on the schematic tab's Instruction menu and emitted only
+   the active schematic. It now lives on the main menu and offers every
+   drawing of the project: the schematics of ``sch/`` and ``lib/`` and the
+   posters. Each pick appends one ``sl.updateImages("<file>")`` line. A
+   line the file already has is not repeated.
+
+#. **A drawing name is unique in a project.** Every drawing, a schematic
+   in ``sch/`` or ``lib/`` or a poster, writes ``img/<name>.svg`` and
+   ``.pdf`` into the one ``img/`` folder. Two drawings with one name, for
+   instance ``amp.slicap_sch`` and ``amp.spice_sch``, overwrote each
+   other's images, and the last export won without a message. New poster,
+   Save as and the subcircuit save now refuse a name that another drawing
+   of the project has, and name that drawing. Existing files are not
+   touched. A project with two drawings of one name should rename one of
+   them.
+
+#. **Schematic properties: the subcircuit box.** Its text read "Save this
+   schematic as a SLiCAP subcircuit (.lib)". The box applies to both
+   dialects, and the file is ``.slicap_lib`` or ``.spice_lib``. It now
+   reads "Save this schematic as a subcircuit".
+
+#. **Snippet dialog: the Expression list.** For ``eqn``, ``eqnInline`` and
+   ``expr`` the dialog offered only ``<name>.laplace``, and only for the
+   results of ``doLaplace()``, ``doNumer()``, ``doDenom()`` and ``doDC()``.
+   A ``doTime()`` or ``doNoise()`` result was never offered. The list now
+   comes from the Design data of the file's last run: every expression
+   attribute of every result, and every variable that holds an expression.
+   The list is empty until the file has run. The field stays editable.
+
+#. **Insert → LaTeX snippet file…** places a LaTeX snippet file of the
+   project (``tex/SLiCAPdata/``) on a schematic or poster. The item
+   follows the file: it re-renders after a run, when the drawing opens,
+   before an export and with ``updateImages()``, so a snippet written by
+   a script outside the GUI stays up to date too. A missing file gives a
+   warning, not an error. Insert → LaTeX from design data…, which places
+   a snippet object by name, is unchanged.
+
+#. **Listing snippets hold the text of the file.** ``file()`` and
+   ``netlist()`` of the LaTeX and RST formatters wrote a path into the
+   snippet, as ``\lstinputlisting`` or ``literalinclude``. LaTeX and
+   Sphinx resolve such a path from the folder of the document, which
+   differs per report: a book has its main document above the chapter
+   folders. The snippet now holds the lines of the file as a
+   ``lstlisting`` environment or a ``code-block``, read when the run
+   happens. It compiles from any folder, and the listing is the file as
+   it was at the last run. The line range and the first line number work
+   as before; ``lineRange`` also takes ``"3"`` and ``"1-2, 8-10"``. A
+   file that cannot be read stops the run with a clear message. In the
+   snippet dialog, Browse for a file starts in the project folder and
+   stores the project-relative path. Its *Listing style* field offers
+   SLiCAP's listing styles, ``slicap`` and ``latex``, before the
+   languages: a style carries the colours of the preamble, a bare
+   language such as ``python`` does not.
+
+#. **Bug fix: the Border dialog gave portrait only.** Its Format row had
+   no Landscape box, so a paper format always set the portrait size and
+   a landscape poster could not be made from the border. The box is
+   there now, for paper formats, and the dialog opens on the format of
+   the present border.
+
+#. **Bug fix: makeCircuit() of an NGspice subcircuit schematic.** A
+   ``.spice_sch`` saved as a subcircuit exports ``lib/<name>.spice_lib``
+   and no circuit netlist. ``makeCircuit()`` nevertheless made the HTML
+   circuit page and printed ``could not open 'cir/<name>.spice_cir'``. It
+   now skips the page and returns ``None``, as for a ``.slicap_sch``
+   subcircuit.
+
+#. **Bug fix: "Create the netlist first" with the netlist line present.**
+   The NGspice instruction dialog reads the netlist lines from the
+   instruction file. The file inventory kept one entry per first argument,
+   so ``sl.updateImages("sch/x.spice_sch")`` hid the earlier
+   ``sl.makeCircuit("sch/x.spice_sch")`` of the same schematic. Bare calls
+   are now identified by function and argument together.
+
+#. **Simulation settings from parameters.** A numeric argument of an
+   NGspice analysis, the stop time of ``tran()``, a frequency limit of
+   ``ac()`` or ``noise()``, the limits of ``dc()``, the start, stop and
+   number of steps of a ``lin`` or ``log`` ``step``, may name a parameter
+   instead of a number. The run resolves
+   it from the ``.param`` definitions of the netlist with the ``params``
+   argument on top, so the value comes from the circuit, the specs or a
+   user value through ``selectPars()``, like a component value. The value
+   is read when the line runs. A parameter without a value stops the run
+   before NGspice starts, with a message that names it. The limits of
+   ``sweepData()`` may name a parameter of the result in the same way. In
+   the NGspice instruction dialog every setting field has a source
+   selector, *manual*, *circuit* or *specs*, and for a parameter source a
+   list of the parameters with a numeric value, from the netlist or from
+   the chosen spec file, with the value of the chosen one shown. A spec parameter the netlist does not have gets a
+   row in the parameter table, so ``params`` passes it with the run. The
+   sweep limits of the Traces dialog offer the circuit parameters of the
+   result and every numeric item of the spec file. A specification the
+   instruction did not select is passed to the sweep with its own
+   ``params`` argument. The sweep fields of the Traces and the Axes
+   dialogs open empty, and all three values are required.
+   The start, stop and number of steps of a SLiCAP ``stepdict`` resolve
+   from the ``pardefs`` of the instruction in the same way, and the
+   stepping fields of both instruction dialogs offer the parameters.
+
+Version 6.4.5
+-------------
+
+#. **Bug fix: crash after the net-name dialog.** Joining two named nets
+   and choosing the name could end in a segmentation fault at the next
+   repaint, not every time. The wire that lost its name hid its label, and
+   the label is part of the wire's bounding rectangle. The change was not
+   announced to the scene index, so when the merge that follows removed
+   that wire, a stale entry stayed behind. The wire now announces every
+   label change before it happens.
+
+#. **Bug fix: a chosen net name could disappear.** When the connecting
+   wire lay exactly over the segment that carried the chosen name, the
+   duplicate removal dropped whichever segment came second, the owner
+   included, and the net had no name left. The segment that carries a name
+   is now the one that stays.
+
+Version 6.4.4
+-------------
+
+#. **selectPars().** The new function ``selectPars(cir, specList,
+   circuit=[...], specs=[...], user={...})`` returns a ``pardefs``
+   dictionary with the parameters named per source: the definition of the
+   circuit, the value of the specification item with the same symbol, or a
+   value given in the call. Parameters not named stay undefined. The
+   circuit definitions and the specification values are read when the
+   instruction runs, so a value a design script writes to the specification
+   CSV is used by the next analysis. A parameter named under two sources, a
+   circuit parameter without a definition and a specification without a
+   value raise an error that names the parameter. The circuit may also be
+   the file name of an NGspice circuit; its ``.param`` definitions are then
+   the circuit source, and the ``params`` argument of the NGspice analyses
+   accepts the returned dictionary next to the list of pairs.
+
+#. **Parameter substitution in the instruction dialog.** The pardefs group
+   of the SLiCAP instruction dialog lists every parameter of the circuit
+   and asks per row where its value comes from: undefined, circuit, specs
+   or user. Positions without a value are greyed out. "Set all to" applies
+   *specs first*, *circuit first* or *all undefined* to every row, and the
+   preset the dialog opens in is a preference. The emitted call is
+   ``pardefs='circuit'`` or no ``pardefs`` where that says the same, and
+   ``pardefs=sl.selectPars(...)`` otherwise. The table of value literals,
+   with its "Load circuit definitions" button, is gone: it copied values
+   into the file at compose time. The NGspice instruction dialog has the
+   same table in place of its ordered parameter list, without the
+   *undefined* position: *circuit* is the ``.param`` definition from the
+   schematic, and only rows that take a specification or a user value
+   reach the ``params`` argument.
+
+#. **Instruction files and the main script.** The manual describes how
+   GUI-generated instruction files and a designer's own script work
+   together: instruction files are self-contained steps owned by the GUI,
+   the main script imports them and computes between them, and the
+   specification CSV carries values from the script to the next step.
+
+#. **Bug fix: circuit object in snippets.** The snippet dialog emitted the
+   literal ``cir`` for the element data, parameter definitions and
+   undefined parameters tables, whether or not the instruction file
+   defined it. It now offers the circuit objects the file defines. The
+   Result list no longer accepts typed names, for the same reason.
+
+#. **Snippet dialog wording and manual.** The kind "Text output (txt file
+   + include)" is called "Text output". The manual has a page on snippets
+   that explains the two lines it emits.
+
+Version 6.4.3
+-------------
+
+#. **Bug fix: the first save of a subcircuit.** The Create Subcircuit
+   dialog opened by Save keeps the name read-only, so that Save keeps the
+   name and only settles the node order. On the first save there is no
+   name yet, and the empty field could not be filled. The name is now
+   editable whenever the subcircuit has none.
+
+Version 6.4.2
+-------------
+
+#. **A net name belongs to one segment.** A net name used to be copied
+   onto every segment of its net, and only the net-label dialog kept the
+   copies in step. Deleting a middle segment left two drawn nets that the
+   netlist still joined by their common name. Renaming one part and
+   reconnecting showed two names until a double-click. The name now lives
+   on the segment you named, where its label is. When a net falls apart,
+   the part with the label keeps the name and the other part gets a
+   number. Deleting the labelled segment removes the name. Joining two
+   named nets opens a dialog that asks which name the net keeps, with
+   Undo to revert the connection. A netlist of a net with two names is
+   refused, which can only happen in a file written before this version.
+   Typing a net name checks "Display net name on schematic".
+
+Version 6.4.1
+-------------
+
+#. **Faster opening of a schematic with LaTeX rendering.** A schematic
+   opened for the first time, for instance in a cloned project, has an
+   empty render cache. Its LaTeX labels, tables and blocks are now
+   rendered together, in one pdflatex run and one dvisvgm run. Before,
+   each of them took its own pair of runs, about 0.4 s. A schematic with
+   25 labels took about 10 s to open, with the window frozen. It now
+   takes about 1 s. The labels look the same as before. An existing
+   render cache stays valid. LaTeX fragments are still rendered one by
+   one. An equation number in a fragment would otherwise depend on the
+   fragments before it.
+
+#. **A poster follows its drawings.** A poster places schematics and other
+   posters by their file name, so it follows those files. When a poster
+   opens, the drawings that changed since their last export are exported
+   again and shown. The same happens when you save such a drawing in
+   another tab, and before :menuselection:`File --> Export`. Before, a
+   poster showed the old exports until the instruction file ran
+   ``updateImages()``. A drawing that cannot be exported keeps its previous
+   image, and a message names it.
+
+#. **An install no longer exports the images again.** An image is exported
+   again only when one of its sources changed: the schematic, its sidecars,
+   the operating-point results or the linked images. A new version of
+   SLiCAP therefore leaves the figures of a book as they are, until you
+   change their drawings. ``updateImages(..., force=True)`` exports them on
+   request. The netlist still counts SLiCAP itself. ``makeCircuit()``
+   rebuilds it once after an install, so that a correction of the
+   netlister reaches it.
+
+#. **Bug fix.** Choosing a drawing to place on a poster switched the
+   editor's log to the log file of that drawing. The log now stays with
+   the poster.
+
+#. **One drag for everything on the canvas.** A component, a group, a
+   wire moved by its body, a label of a component and a net label were
+   dragged by four different mechanisms, each with its own rules. They
+   are now one gesture of the schematic editor. The rules are the same
+   for every drag: the attached wires and junction dots follow, a pin
+   or wire end pulled off a pin shows and gets a bridge wire, and the
+   move is one undo step. Three things changed as a result. A wire
+   moved by its body takes a wire that ends on its interior with it,
+   where it was left behind before. Moving a net label can be undone.
+   A group whose wires were merged at the drop stays selected. The
+   cursor is the arrow during every drag, where a group showed the
+   cross.
+
+#. **The command block is gone.** The schematic editor once had a text
+   block for raw netlist lines. It lost its menu entry long ago, no
+   schematic was found that holds one, and the parameter, model and
+   analysis blocks cover what it did. Its remains are removed from the
+   editor, the file format and the netlister.
+
+#. **Bug fix: ground overrides a net name.** A net that you had named and
+   then connected to a ground symbol kept its name on the schematic, and
+   stayed renamable, while the netlist already used node 0. The wires of
+   such a net now show the name 0 and are locked, as the wires of a net
+   with a port symbol were. A ground on the same net as a port wins.
+   Removing the ground gives the net its name back.
+
+#. **Bug fix: a saved file updates the tab that shows it.** Saving a
+   schematic under the name of a file that is open in another tab, after
+   the overwrite warning, left that tab showing the old drawing. The tab
+   now reloads the file.
+
+Version 6.4.0
+-------------
+
+#. **Exact fractions in derivations.** The formatter methods ``eqn()``,
+   ``eqnInline()``, ``expr()`` and ``matrixEqn()`` of the LaTeX and RST
+   formatters, and the functions ``exprLatex()``, ``roundN()`` and
+   ``rational2float()``, have an argument ``intlen``. A rational coefficient
+   whose numerator and denominator have at most ``intlen`` digits is shown
+   as a fraction, for instance :math:`\frac{1}{2}` and :math:`\frac{1}{4}`
+   in a derivation, while longer ones become floats. The default ``0`` keeps
+   the earlier behaviour: all rational coefficients are shown as floats.
+
+#. **Several equations in one display.** The LaTeX and RST formatters have
+   the method ``eqns(pairs, label="", order=None, intlen=0)``. It shows a
+   list of (left-hand side, right-hand side) pairs as one numbered display,
+   one equation per line, aligned on the equal sign, for instance the
+   solution of a set of equations: ``eqns(solution.items())``.
+
+#. **Converted variables in lower case.** The differential-mode and
+   common-mode variables, detectors, references and noise sources of a
+   balanced circuit carry the suffixes ``_d`` and ``_c``, in lower case like
+   the conversion types ``dd``, ``dc``, ``cd`` and ``cc``: the pair
+   ``V_outP``, ``V_outN`` becomes ``V_out_d`` and ``V_out_c`` (it was
+   ``V_out_D`` and ``V_out_C``). A detector given as a pair is renamed
+   automatically, so scripts that pass pairs need no change; scripts that use
+   the converted names themselves must use the lower-case suffixes.
+
+#. **Names with several subscripts.** A name with several subscript parts,
+   such as ``V_in_d`` or ``I_noise_R1``, is displayed with its parts
+   separated by commas, each part upright when it holds a letter:
+   :math:`V_{\mathrm{in},\mathrm{d}}`. It was shown as
+   :math:`V_{in d}`, italic and with the parts run together.
+
+#. **Analyses with a conversion type use the complete converted matrix.**
+   All instructions other than ``doMatrix()`` now compute with the complete
+   converted matrix, the conversion blocks included. The conversion type
+   selects the mode of the source (second letter) and of the detector (first
+   letter): ``dd`` and ``cc`` give the differential-mode and common-mode
+   results, ``dc`` and ``cd`` the conversion transfers, which were not
+   available before. The new keyword argument ``use_submatrix=True`` (all
+   instructions, and the analysis dialog of the schematic editor) restores
+   the earlier behaviour for ``dd`` and ``cc``: the analysis of the
+   differential-mode or common-mode equivalent network alone. For fully
+   balanced circuits the transfers do not change. Results that do change:
+   the transfers of circuits that are not fully balanced (they now include
+   the mode conversion), and ``doPoles()``, ``doZeros()`` and
+   ``doStateSpace()`` with ``dd`` or ``cc``, which now include the poles of
+   both modes unless ``use_submatrix=True`` is given.
+
+#. **Controlled sources with node references.** The schematic editor has two
+   new symbols, ``VCVS-ref`` and ``VCCS-ref``: a voltage-controlled voltage
+   or current source with only its output terminals. The controlling nodes
+   are entered as references (ref 1: + node, ref 2: - node), so that the
+   controlling voltage can be taken anywhere in the drawing without wires.
+   The netlist line is the same as that of ``VCVS`` and ``VCCS``.
+
+#. **Bug fixes.**
+
+   - The orthogonality test of a balanced circuit (attribute
+     ``orthogonal`` of a result with a conversion type) returns ``False``
+     whenever the block ``M_dc`` or ``M_cd`` has an entry that is not
+     identically zero. For a symbolic entry such as ``C_1*s/2 - 1/(4*R_2)``
+     it returned ``None``.
+   - The conversion matrix of a balanced circuit is exact. Its entries 1/2
+     were Python floats, so that every symbolic converted matrix carried
+     floats, for instance ``0.5/R_1`` instead of :math:`\frac{1}{2R_1}`. The
+     results were numerically the same.
+
+   - ``convtype='dc'`` and ``convtype='cd'`` return the right blocks of the
+     converted matrix again. Version 6.0 had swapped them: ``dc`` returned
+     the common-mode equations in the differential-mode variables, the block
+     of ``cd``. ``dc`` now returns the differential-mode equations in the
+     common-mode variables, the path by which a common-mode stimulus
+     produces a differential-mode response, as the manual states. Analyses
+     with ``dd`` and ``cc``, the orthogonality test and the loop gain types
+     were not affected.
+   - Roots are displayed as roots again. The rounding of expressions for
+     display (``roundN()``) converted every rational number into a float,
+     the exponent of a root included, so that, for instance, the coupling
+     term ``k*s*sqrt(L_a*L_b)`` of coupled inductors was shown as
+     ``(L_a L_b)^0.5``. The exponents 1/n and -1/n of roots are now kept.
+     Other rational exponents, such as 41/50, and rational coefficients are
+     still shown as floats. The computations were not affected.
+   - The LaTeX table of symbolic poles and zeros (``pz()`` of the LaTeX
+     formatter) typesets the roots as mathematics again. The roots were
+     passed to the table as LaTeX text, in which every underscore was
+     escaped, so that, for instance, ``C_2`` was printed as ``C\_{2}``. The
+     column of symbolic roots is now headed :math:`s` [rad/s] or
+     :math:`s` [Hz], for poles and zeros alike. All headers of the table are
+     set as mathematics, with upright units, so that they keep their shape
+     in an italic environment such as an example.
+   - The Design data panel lists the results of ``doMatrix()`` with
+     ``method="tc"``: ``Nr``, ``Cr``, ``Rr`` and ``reactances`` appear under
+     the result, next to ``M``, ``Iv`` and ``Dv``.
+
+#. **Group rotate and mirror.** R and M on a selection of several items
+   turn or mirror them as one, about the grid point nearest the centre of
+   the selection. The wires that stay behind follow the moved pins. A
+   single selected item turns or mirrors in place, as before.
+
+#. **Menus named by function.** The schematic editor's *Place* and *Draw*
+   menus are replaced by four menus that say what their items do.
+   *Circuit* holds what reaches the netlist: symbol, wire, net label,
+   junction, library, subcircuit symbol, parameters, source, detector
+   and loop gain reference, model definition. *Insert* holds the objects
+   that exist elsewhere and follow the runs: the figures and LaTeX
+   snippets of the Design data, image files, and on a poster the drawings
+   of the project. *Draw* holds the hand-made annotation that nothing
+   updates: shapes, text, hyperlinks and typed LaTeX. *Document* holds
+   the page: the document properties block and the border. The entries
+   for the Design data's objects are called *Figure from design data*
+   and *LaTeX from design data*; the typed one is *LaTeX text*. The symbol editor's *Place* menu is now *Symbol*. The shortcuts
+   are unchanged.
+
+#. **Labels of turned and mirrored components.** The labels of a
+   component keep their column beside the symbol when it is turned, and
+   move to its other side when it is mirrored, as if the symbol stood
+   upright. They turned with the symbol, so the column became a row of
+   overlapping texts on every turned component. A label moved by hand
+   keeps its place relative to the symbol's footprint. The file stores
+   the label offsets in this new meaning and marks it; older files are
+   converted when they are read, so nothing moves in an existing
+   schematic.
+
+#. **Canvas fixes from the test round of 21 October.**
+
+   - Ctrl+A selects everything on the canvas: the components, wires and
+     annotations.
+   - Ctrl+click on a selected item takes it out of the selection.
+   - R and M turn and mirror a pasted group before it is placed, about
+     the point under the cursor.
+   - A group dragged by one of its wires keeps the component labels on
+     their components. They were moved twice.
+   - The junction dots follow a dragged component or group. They jumped
+     to their place only at the drop.
+   - A junction dragged off a component pin shows the bridge to the pin
+     while dragging, as a wire end does.
+   - A LaTeX fragment is drawn with exact glyph boxes, so the raised A
+     of ``\LaTeX`` no longer sticks out of its box, and its selection
+     frame lies inside its repaint rectangle. Dragging one left ghosts
+     and a hole in the grid.
+   - The schematic tab that comes to the front takes the keyboard. A
+     paste after a tab click went to the hidden schematic, where it
+     waited for a click, and Escape could not cancel it.
 
 SLiCAP version 6.3 release notes
 ================================

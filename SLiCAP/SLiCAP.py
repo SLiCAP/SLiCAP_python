@@ -236,6 +236,8 @@ def initProject(name, notebook=False, report_dirs=True, author=None):
 
     - Copies the directory structure from the templates subdirectory to the
       project directory in cases it has not yet been created.
+    - Copies the NGspice model file ``CMOS18TT.lib`` to the project ``lib/``
+      folder, unless it exists there
     - Creates index.html in the html directory with the project name in the
       title bar
     - Compiles the system libraries
@@ -319,6 +321,13 @@ def initProject(name, notebook=False, report_dirs=True, author=None):
         _makeDir(ini.html_path)
         _makeDir(ini.sphinx_path)
         _makeDir(ini.user_lib_path)
+        # The NGspice model cards of the 0.18 um CMOS technology: a project
+        # copy, included as .include "lib/CMOS18TT.lib". An existing file is
+        # not overwritten, so a project can change its models (Anton, 2026-12-17).
+        # Option 2, an NGspice include from the install path, was considered
+        # and REJECTED (2026-12-17): the project would depend on the installed
+        # package and results would change with a package update.
+        _copyNotOverwrite(ini.install_path + 'SLiCAP/files/lib/CMOS18TT.lib', ini.user_lib_path + 'CMOS18TT.lib')
         _makeDir(ini.tex_path)
         _makeDir(ini.html_path + 'img/')
         _makeDir(ini.html_path + 'css/')

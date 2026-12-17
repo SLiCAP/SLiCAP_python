@@ -438,6 +438,15 @@ class Symbol:
         ).encode()
 
 
+def symbol_from_text(text: str, source: str = "generated") -> Symbol:
+    """The Symbol of a symbol file given as TEXT, without writing it to a
+    library. The Place block dialog previews a function block with it
+    before the symbol exists in the project's lib/."""
+    root = ET.fromstring(text)
+    g = next(root.iter(f"{{{SVG_NS}}}g"))
+    return Symbol(g, source)
+
+
 class SymbolLibrary:
     """
     Loads symbols from a bundle file (Symbols.svg, one <g id> per symbol in

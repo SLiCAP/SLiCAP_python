@@ -222,6 +222,14 @@ class PropertiesDialog(QDialog):
             btn.clicked.connect(lambda _=False, f=fn: self._run_action(f))
             outer.addWidget(btn)
 
+        # ``views``: ``[(button text, function), ...]`` of the dialect, each
+        # a read-only window on the component. The dialog stays open and its
+        # rows are kept, which ``actions`` do not do.
+        for text, fn in extra.get("views", ()):
+            btn = QPushButton(text)
+            btn.clicked.connect(lambda _=False, f=fn: f())
+            outer.addWidget(btn)
+
         if editor is not None:
             outer.addWidget(_hline())
             stim_btn = QPushButton(editor[0])

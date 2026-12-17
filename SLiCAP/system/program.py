@@ -130,7 +130,7 @@ class KernelSource:
     self-contained module."""
 
     def __init__(self):
-        self.lines = []          # source blocks in dependency order
+        self.functions = []      # (name, source) in dependency order
         self.imports = set()
         self.constants = {}      # name -> literal source
         self._done = set()
@@ -186,8 +186,13 @@ class KernelSource:
                 # any other object the kernel names (numba's objmode context,
                 # 2026-11-20): the kernel's own module holds it
                 self.imports.add("from %s import %s" % (fn.__module__, name))
-        self.lines.append(body.rstrip() + "\n")
+        self.functions.append((fn.__name__, body.rstrip() + "\n"))
         return fn.__name__
+
+    @property
+    def lines(self):
+        """The source blocks of the functions, in dependency order."""
+        return [source for _, source in self.functions]
 
     def text(self):
         out = sorted(self.imports)
@@ -195,6 +200,35 @@ class KernelSource:
         out.append("")
         out += self.lines
         return "\n".join(out)
+
+
+def block_code(cls):
+    """The Python code behind the block of function class *cls*, as
+    ``[(title, text), ...]`` for a viewer.
+
+    The first entry is the class: its pins, its kernels by name and its
+    constructor. Then come the imports and constants that the kernels use,
+    and then every kernel and module-level helper function in dependency
+    order, as ``KernelSource`` collects them for the tick program. The
+    text is therefore the code that runs, not a description of it. A class
+    without kernels (``kernels = None``) writes ``output()`` and
+    ``update()`` itself, and those methods are in the class text."""
+    parts = [(cls.__name__, textwrap.dedent(inspect.getsource(cls)))]
+    source = KernelSource()
+    kernels = list(cls.kernels or ())
+    kernels += list(cls.kernels_no_input_error or ())
+    for name in ("input_kernel", "slope_kernel"):
+        kernel = getattr(cls, name, None)
+        if kernel is not None:
+            kernels.append(kernel)
+    for kernel in kernels:
+        source.add(kernel)
+    header = sorted(source.imports)
+    header += ["%s = %s" % kv for kv in sorted(source.constants.items())]
+    if header:
+        parts.append(("Imports and constants", "\n".join(header) + "\n"))
+    parts += source.functions
+    return parts
 
 
 class Program:

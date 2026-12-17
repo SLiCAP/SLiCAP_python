@@ -32,8 +32,8 @@ first sample of ``fdev`` is 0 whatever the set point at that tick.
 
 **PhaseDetector** compares two phases. Its output is ``gain`` times the
 difference in cycles, clipped to the linear range ``cycles``. It saturates
-with a SIGN: at the positive limit when the signal on ``p`` has the shorter
-period, at the negative limit when the one on ``m`` has. That is what makes
+with a SIGN: at the positive limit when the signal on ``a`` has the shorter
+period, at the negative limit when the one on ``b`` has. That is what makes
 it a phase-frequency detector, and it is why a loop with it acquires lock
 from any offset.
 

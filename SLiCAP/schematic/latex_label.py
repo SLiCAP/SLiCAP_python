@@ -231,7 +231,8 @@ def _is_placeholder(expr_str: str) -> bool:
     return expr_str.strip() == "?"
 
 
-def render_stimuli_label(prefix: str, pairs: list, cache_dir=None) -> bytes | None:
+def render_stimuli_label(prefix: str, pairs: list, cache_dir=None,
+                         report=True) -> bytes | None:
     """Render a stimuli canvas label as SVG.
 
     Shows: prefix on the first line, then each name=value pair on its own
@@ -241,6 +242,8 @@ def render_stimuli_label(prefix: str, pairs: list, cache_dir=None) -> bytes | No
     prefix -- waveform label incl. colon, e.g. 'pulse:'
     pairs  -- list of (param_name, value_str) tuples; value_str is a bare
               number or a {…} expression
+    report -- False: an expression that does not parse is not reported
+              (see :func:`_expression_parse`)
     """
     if not _latex_installed():
         return None
@@ -251,7 +254,7 @@ def render_stimuli_label(prefix: str, pairs: list, cache_dir=None) -> bytes | No
         val = value.strip()
         if not (val.startswith("{") and val.endswith("}")):
             val = "{" + val + "}"
-        val_tex = expression_to_latex(val)
+        val_tex = expression_to_latex(val, report)
         if not val_tex:
             return None          # does not parse -> not rendered (plain text)
         rows.append(rf"\quad {{\footnotesize \textsf{{{safe_name}}}}} = {val_tex}")
@@ -259,12 +262,14 @@ def render_stimuli_label(prefix: str, pairs: list, cache_dir=None) -> bytes | No
     return _render_latex_str(latex, cache_dir)
 
 
-def render_name_eq_value(name: str, value_str: str, cache_dir=None) -> bytes | None:
+def render_name_eq_value(name: str, value_str: str, cache_dir=None,
+                         report=True) -> bytes | None:
     """
     Render '\text{name} = value' as SVG for component labels (show_name=True).
 
     Uses _latex_to_svg directly (not _render_cached) so the combined LaTeX
-    string is never passed through the SymPy parser.
+    string is never passed through the SymPy parser. *report* as in
+    :func:`_expression_parse`.
     """
     if not _latex_installed():
         return None
@@ -272,7 +277,7 @@ def render_name_eq_value(name: str, value_str: str, cache_dir=None) -> bytes | N
     val = value_str.strip()
     if not (val.startswith("{") and val.endswith("}")):
         val = "{" + val + "}"
-    val_tex = expression_to_latex(val)
+    val_tex = expression_to_latex(val, report)
     if not val_tex:
         return None              # does not parse -> not rendered (plain text)
     return _render_latex_str(rf"{{\footnotesize \textsf{{{safe}}}}} = {val_tex}", cache_dir)
@@ -343,20 +348,21 @@ def recolor_svg(svg_bytes: bytes, color: str) -> bytes:
     return s.encode("utf-8")
 
 
-def render_expression(value_str: str, cache_dir=None) -> bytes | None:
+def render_expression(value_str: str, cache_dir=None, report=True) -> bytes | None:
     """
     Convert a {…} value string to SVG bytes.
 
     Returns cached bytes if available, renders fresh otherwise.
     Returns None when LaTeX rendering is disabled, the value is not an
     expression, SLiCAP is unavailable, or any step in the pipeline fails.
+    *report* as in :func:`_expression_parse`.
     """
     if not _latex_installed():
         return None
     if not is_expression(value_str):
         return None
     expr_str = value_str.strip()[1:-1].strip()
-    return _render_cached(expr_str, cache_dir)
+    return _render_cached(expr_str, cache_dir, report)
 
 
 # Parse results per expression string: LaTeX on success, None on failure.
@@ -383,25 +389,34 @@ def expression_sympy(value_str: str):
     return _expression_parse(expr_str)[0]
 
 
-def _expression_parse(expr_str: str):
+def _expression_parse(expr_str: str, report=True):
     """``(sympy object, LaTeX)`` for an expression string; ``(None, None)`` when
-    it does not parse.  Memoised and reported once - see :func:`_expression_latex`."""
-    if expr_str in _expr_latex_memo:
-        return _expr_latex_memo[expr_str]
-    if not _ensure_slicap():
-        return (None, None)              # transient: do not memoise
-    result = (None, None)
-    try:
-        import sympy as sp
-        sympy_obj = _slicap_check(expr_str)
-        if isinstance(sympy_obj, sp.Basic):
-            latex = _slicap_latex(sympy_obj)
-            if latex:
-                result = (sympy_obj, latex)
-    except Exception:
+    it does not parse.  Memoised and reported once - see :func:`_expression_latex`.
+
+    *report* False: nothing is printed. The caller is an NGspice schematic,
+    where the value can be an NGspice expression such as ``I(V1)``: it does
+    not parse as a SLiCAP expression and its label is the plain text, which
+    is correct (Anton, 2026-12-17). In a SLiCAP schematic an expression that
+    does not parse stays an error (Anton, 2026-08-16). Converting NGspice
+    vector syntax to LaTeX is a TODO."""
+    if expr_str not in _expr_latex_memo:
+        if not _ensure_slicap():
+            return (None, None)          # transient: do not memoise
         result = (None, None)
-    _expr_latex_memo[expr_str] = result
-    if result[0] is None and expr_str not in _expr_reported:
+        try:
+            import sympy as sp
+            sympy_obj = _slicap_check(expr_str)
+            if isinstance(sympy_obj, sp.Basic):
+                latex = _slicap_latex(sympy_obj)
+                if latex:
+                    result = (sympy_obj, latex)
+        except Exception:
+            result = (None, None)
+        _expr_latex_memo[expr_str] = result
+    result = _expr_latex_memo[expr_str]
+    # After the memo lookup, so that a silent parse for an NGspice schematic
+    # does not hide the error from a SLiCAP schematic.
+    if report and result[0] is None and expr_str not in _expr_reported:
         _expr_reported.add(expr_str)
         # ASCII only - this goes to the console/log on every platform.
         print("Error: '{0}' is not a valid SLiCAP expression; it is NOT "
@@ -409,7 +424,7 @@ def _expression_parse(expr_str: str):
     return result
 
 
-def _expression_latex(expr_str: str) -> "str | None":
+def _expression_latex(expr_str: str, report=True) -> "str | None":
     """The ONE SLiCAP expression -> LaTeX boundary.  None when it does not parse.
 
     Rendering runs over SLiCAP: ``_checkExpression`` (SLiCAPmath) must yield a
@@ -423,7 +438,7 @@ def _expression_latex(expr_str: str) -> "str | None":
     A value that does not parse is NEVER rendered; the caller falls back to
     plain text and the reason is reported once (Anton, 2026-08-16).
     """
-    return _expression_parse(expr_str)[1]
+    return _expression_parse(expr_str, report)[1]
 
 
 def slicap_table(header: list, rows: list, title=None, title_align="c",
@@ -462,7 +477,7 @@ def slicap_table(header: list, rows: list, title=None, title_align="c",
     return sub2rm(str(snippet))
 
 
-def expression_to_latex(value_str: str) -> "str | None":
+def expression_to_latex(value_str: str, report=True) -> "str | None":
     """
     Convert a value string to a LaTeX math string using the SLiCAP pipeline.
 
@@ -483,7 +498,7 @@ def expression_to_latex(value_str: str) -> "str | None":
     expr_str = value_str.strip()[1:-1].strip()
     if _is_placeholder(expr_str):
         return expr_str                  # unset "?" reminder — render literally
-    return _expression_latex(expr_str)
+    return _expression_latex(expr_str, report)
 
 
 def symbol_to_latex(name: str) -> str:
@@ -539,21 +554,21 @@ def _cache_path(expr_str: str, cache: Path) -> Path:
     return cache / f"{h}.svg"
 
 
-def _render_cached(expr_str: str, cache_dir=None) -> bytes | None:
+def _render_cached(expr_str: str, cache_dir=None, report=True) -> bytes | None:
     cache = _resolve_cache(cache_dir)
     path = _cache_path(expr_str, cache)
     if path.exists():
         _touch(cache, path.name)
         return path.read_bytes()
-    return _render_fresh(expr_str, path)
+    return _render_fresh(expr_str, path, report)
 
 
-def _render_fresh(expr_str: str, path: Path) -> bytes | None:
+def _render_fresh(expr_str: str, path: Path, report=True) -> bytes | None:
     if not _latex_installed() or not _ensure_slicap():
         return None
     if _is_placeholder(expr_str):
         return None                      # unset "?" reminder — not an expression
-    latex_str = _expression_latex(expr_str)      # the one parse boundary
+    latex_str = _expression_latex(expr_str, report)      # the one parse boundary
     if not latex_str:
         return None
     return _latex_to_svg(latex_str, path)

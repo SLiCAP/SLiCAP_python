@@ -1045,6 +1045,10 @@ class ComponentItem(_ViewBoxSvgItem):
         use_latex = (LATEX_INSTALLED and style.LATEX_RENDERING_ENABLED
                      and self.scene() is not None)
         cache = cache_dir_of(self)
+        # An NGspice value can be an NGspice expression, I(V1) for example. It
+        # does not parse as a SLiCAP expression, its label is the plain text,
+        # and that is no error to report (Anton, 2026-12-17).
+        report = getattr(self.scene(), "sch_type", "slicap") != "ngspice"
 
         self._save_label_offsets()
 
@@ -1111,7 +1115,7 @@ class ComponentItem(_ViewBoxSvgItem):
             if ngspice and self.symbol.prefix in ("V", "I") and key in ("dc", "ac", "tran"):
                 from .latex_label import render_stimuli_label
                 pfx, pairs = _vi_stimuli_display(key, self.params)
-                svg = (render_stimuli_label(pfx, pairs, cache_dir=cache)
+                svg = (render_stimuli_label(pfx, pairs, cache_dir=cache, report=report)
                        if use_latex else None)
                 if svg is not None:
                     lbl.set_svg(svg)
@@ -1136,9 +1140,11 @@ class ComponentItem(_ViewBoxSvgItem):
                 if not use_latex:
                     svg = None
                 elif show_name:
-                    svg = render_name_eq_value(key, render_val, cache_dir=cache)
+                    svg = render_name_eq_value(key, render_val, cache_dir=cache,
+                                                 report=report)
                 else:
-                    svg = render_expression(render_val, cache_dir=cache)
+                    svg = render_expression(render_val, cache_dir=cache,
+                                             report=report)
                 if svg is not None:
                     lbl.set_svg(svg)
                 else:

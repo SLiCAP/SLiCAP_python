@@ -827,8 +827,13 @@ class CanvasPanel(QWidget):
     def _build_circuit_menu(self):
         """What reaches the netlist."""
         menu = self._menu_bar.addMenu("&" + dialects.by_name(self._sch_type).menu_title)
-        act = QAction("&Symbol…", self)
-        act.triggered.connect(self._on_place_component)
+        # a system diagram has one picker for every block: sources, ports,
+        # functions and filters (Anton, 2026-12-17: "there's no clear
+        # difference between symbols and functions"). Place function was
+        # REMOVED as a second menu entry on that date.
+        is_system = self._sch_type == dialects.SYSTEM.name
+        act = QAction("&Block…" if is_system else "&Symbol…", self)
+        act.triggered.connect(lambda: self._on_place_component())
         self._shortcut(act, "S")
         menu.addAction(act)
         menu.addSeparator()
@@ -1887,6 +1892,10 @@ class CanvasPanel(QWidget):
         Escape, the scene reports the symbol name through placing_cancelled
         and _on_placement_cancelled offers it again. The loop keeps no state
         here: the scene owns the name of the symbol being placed."""
+        if self._sch_type == dialects.SYSTEM.name:
+            from . import system_dialect
+            system_dialect.on_place_block(self, pre_select=pre_select or None)
+            return
         from .place_symbol_dialog import PlaceSymbolDialog
         dlg = PlaceSymbolDialog(self._library, self, pre_select=pre_select or None)
         if dlg.exec() and dlg.selected_name():

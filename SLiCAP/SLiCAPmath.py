@@ -2685,7 +2685,7 @@ def _holdZ(num, den, Ts, method="zoh", dps=50):
     powers, proper), for the sample period *Ts*: "zoh", the input held over
     the period, or "foh", the input linear between the samples. These are
     the steps of the non-stationary filter of the system simulator
-    (``SLiCAPsystem._discretise``): the matrix exponential of the augmented
+    (``SLiCAP.system.libs.floating._discretise``): the matrix exponential of the augmented
     matrix of the controllable canonical form, with the foh weights of
     scipy's ``cont2discrete``.
 
@@ -3006,27 +3006,98 @@ def _track(roots, previous, what):
     return groups
 
 
+def coeffs2poleszeros(b, a, previous=None):
+    """The poles and zeros of the proper rational transfer with float
+    coefficient lists *b* (numerator) and *a* (denominator), decreasing
+    powers of s, paired into first-order and second-order sections with
+    real coefficients. This is the design part of a realisation: it
+    does not know a sample period, a discretisation method or a number
+    format.
+
+    Poles and zeros are found numerically, the poles are paired and
+    ordered by decreasing Q, and each pole group gets the nearest zeros it
+    can hold (:func:`_pairZeros`). The overall gain is kept apart.
+
+    With *previous*, the ``structure`` of an earlier result for the same
+    design, the new poles and zeros are assigned to the earlier sections
+    by continuity, nearest first, and the section order and the pairing
+    are kept: this is the update of a programmable filter (Specs 10.3.5).
+    A changed pole or zero count is refused.
+
+    No sympy inside: this function runs at every parameter update of a
+    programmable filter.
+
+    :param b: numerator coefficients, decreasing powers of s
+    :type b: list of float
+    :param a: denominator coefficients, decreasing powers of s
+    :type a: list of float
+    :param previous: the ``structure`` of an earlier result
+    :type previous: list or None
+    :return: dictionary with keys
+
+             - ``gain``: overall gain
+             - ``structure``: per section ``{"poles": [...], "zeros":
+               [...]}``, complex, a section has one or two poles
+    :rtype: dict
+    """
+    b = _stripLeadingZeros(b)
+    a = _stripLeadingZeros(a)
+    if len(b) > len(a):
+        raise ValueError(
+            "improper transfer function: numerator degree %d above "
+            "denominator degree %d. Make it proper (a series resistance "
+            "with a capacitance, for example)." % (len(b) - 1, len(a) - 1))
+    poles = _numericRoots(a)
+    zeros = _numericRoots(b)
+    if previous is None:
+        groups = sorted(_pairPoles(poles), key=_qOf, reverse=True)
+        picked = _pairZeros(groups, zeros)
+    else:
+        groups = _track(poles, [sec["poles"] for sec in previous], "pole")
+        picked = _track(zeros, [sec["zeros"] for sec in previous], "zero")
+    structure = []
+    for grp, mine in zip(groups, picked):
+        if len(mine) == 1 and abs(mine[0].imag) > 0.0:
+            raise ValueError("cannot split a complex zero pair over "
+                             "two first-order sections")
+        structure.append({"poles": list(grp), "zeros": list(mine)})
+    return {"gain": b[0] / a[0], "structure": structure}
+
+
+def discretiseSections(structure, Ts, method="bilinear"):
+    """The discrete-time sections of a ``structure`` of
+    :func:`coeffs2poleszeros`: every section is discretised on its own with
+    *method* for the sample period *Ts*, in floating point.
+
+    :param structure: per section ``{"poles": [...], "zeros": [...]}``
+    :type structure: list
+    :param Ts: sample period [s]
+    :type Ts: float
+    :param method: "bilinear" (default), "zoh", "foh", ... as
+                   :func:`laplace2z`
+    :type method: str
+    :return: per section ``{"kind": "biquad" | "bilin", "b": [...],
+             "a": [1, ...]}`` in powers of 1/z
+    :rtype: list of dict
+    """
+    sections = []
+    for sec in structure:
+        bs = _realPoly(sec["zeros"], "zeros")
+        as_ = _realPoly(sec["poles"], "poles")
+        bz, az = _discretise(bs, as_, float(Ts), method)
+        kind = "biquad" if len(as_) == 3 else "bilin"
+        sections.append({"kind": kind, "b": bz, "a": az})
+    return sections
+
+
 def coeffs2sections(b, a, Ts, method="bilinear", previous=None):
     """The numeric core of :func:`laplace2sections`: realises the proper
     rational transfer with float coefficient lists *b* (numerator) and
     *a* (denominator), decreasing powers of s, as a cascade of
     first-order and second-order sections sampled with *Ts*.
 
-    Poles and zeros are found numerically, paired into sections with
-    real coefficients, ordered by decreasing Q, each pole group with the
-    nearest zeros it can hold (:func:`_pairZeros`), and every section is
-    discretised on its own with *method*. The overall gain is kept
-    apart.
-
-    With *previous*, the ``structure`` of an earlier realisation of the
-    same design, the new poles and zeros are assigned to the earlier
-    sections by continuity, nearest first, and the section order and
-    the pairing are kept: this is the update of a programmable filter
-    (Specs 10.3.5). A changed pole or zero count is refused.
-
-    No sympy inside: this function runs at every parameter update of a
-    programmable filter. The z-domain transfer as an expression is
-    built by :func:`laplace2sections`.
+    The pairing of the poles and zeros is :func:`coeffs2poleszeros`, the
+    discretisation of every section is :func:`discretiseSections`.
 
     :param b: numerator coefficients, decreasing powers of s
     :type b: list of float
@@ -3049,35 +3120,10 @@ def coeffs2sections(b, a, Ts, method="bilinear", previous=None):
                [...]}``, complex, for the next update
     :rtype: dict
     """
-    b = _stripLeadingZeros(b)
-    a = _stripLeadingZeros(a)
-    Ts = float(Ts)
-    if len(b) > len(a):
-        raise ValueError(
-            "improper transfer function: numerator degree %d above "
-            "denominator degree %d. Make it proper (a series resistance "
-            "with a capacitance, for example)." % (len(b) - 1, len(a) - 1))
-    result = {"Ts": Ts, "method": method, "gain": b[0] / a[0],
-              "sections": [], "structure": []}
-    poles = _numericRoots(a)
-    zeros = _numericRoots(b)
-    if previous is None:
-        groups = sorted(_pairPoles(poles), key=_qOf, reverse=True)
-        picked = _pairZeros(groups, zeros)
-    else:
-        groups = _track(poles, [sec["poles"] for sec in previous], "pole")
-        picked = _track(zeros, [sec["zeros"] for sec in previous], "zero")
-    for grp, mine in zip(groups, picked):
-        if len(mine) == 1 and abs(mine[0].imag) > 0.0:
-            raise ValueError("cannot split a complex zero pair over "
-                             "two first-order sections")
-        bs = _realPoly(mine, "zeros")
-        as_ = _realPoly(grp, "poles")
-        bz, az = _discretise(bs, as_, Ts, method)
-        kind = "biquad" if len(as_) == 3 else "bilin"
-        result["sections"].append({"kind": kind, "b": bz, "a": az})
-        result["structure"].append({"poles": list(grp), "zeros": list(mine)})
-    return result
+    paired = coeffs2poleszeros(b, a, previous)
+    return {"Ts": float(Ts), "method": method, "gain": paired["gain"],
+            "sections": discretiseSections(paired["structure"], Ts, method),
+            "structure": paired["structure"]}
 
 
 def coeffs2taps(b, a, Ts, length):
@@ -3336,6 +3382,14 @@ def _zResponse(Hz, Ts, f):
     for a in dens:
         H = H / np.polyval(a, zi)
     return H
+
+
+def _ztransfer(b, a):
+    """Rational in ``ini.z`` for coefficients in powers of 1/z."""
+    z = ini.z
+    num = sum(sp.Float(bk) * z**(-k) for k, bk in enumerate(b))
+    den = sum(sp.Float(ak) * z**(-k) for k, ak in enumerate(a))
+    return sp.cancel(sp.together(num / den))
 
 
 def _zFilter(Hz, x):

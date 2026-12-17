@@ -1,4 +1,5 @@
 import html
+from dataclasses import dataclass
 
 from PySide6.QtWidgets import (
     QDialog, QHBoxLayout, QVBoxLayout, QLayout, QSizePolicy,
@@ -19,20 +20,49 @@ _PAD_GRID_V = 5
 _PAD_GRID_H = 2
 
 
+@dataclass
+class Choice:
+    """One entry of the picker.
+
+    *key* names the entry and is what the list shows. *group* is the
+    heading it is listed under, "" for none. *symbol* is the Symbol that
+    the preview draws, None for an entry without a drawing. *text* is the
+    description shown under the preview, in plain text. It replaces the
+    description of the symbol when it is not empty."""
+    key: str
+    group: str = ""
+    symbol: object = None
+    text: str = ""
+
+
+def library_choices(library) -> list:
+    """The entries of a plain symbol picker: every symbol of *library*,
+    sorted by name, without groups."""
+    return [Choice(name, "", library.symbol(name)) for name in sorted(library.names)]
+
+
 class PlaceSymbolDialog(QDialog):
     """
-    Symbol picker for Circuit → Symbol….
+    Symbol picker for Circuit → Symbol… and for Place block.
 
-    Scroll through the list to preview each symbol.
-    Double-click a symbol to close the dialog and start placement.
+    Scroll through the list to preview each entry.
+    Double-click an entry to close the dialog and start placement.
     Escape or Cancel to dismiss without placing.
+
+    Without *choices* the list holds the symbols of *library*. A caller
+    that offers more than library symbols passes its own *choices*, and
+    reads the entry that was picked from ``selected_choice()``.
     """
 
-    def __init__(self, library, parent=None, pre_select: str | None = None):
+    def __init__(self, library, parent=None, pre_select: str | None = None,
+                 choices: list | None = None, title: str = "Place Symbol",
+                 prompt: str = "Select a symbol:"):
         super().__init__(parent, Qt.Window)
-        self.setWindowTitle("Place Symbol")
+        self.setWindowTitle(title)
         self._library = library
-        self._selected: str | None = None
+        self._choices = library_choices(library) if choices is None else list(choices)
+        self._by_key = {c.key: c for c in self._choices}
+        self._selected: "Choice | None" = None
 
         outer = QVBoxLayout(self)
         body  = QHBoxLayout()
@@ -40,11 +70,18 @@ class PlaceSymbolDialog(QDialog):
 
         # ── symbol list ───────────────────────────────────────────────────────
         list_col = QVBoxLayout()
-        list_col.addWidget(QLabel("Select a symbol:"))
+        list_col.addWidget(QLabel(prompt))
         self._list = QListWidget()
         fix_chars(self._list, 22)
-        for name in sorted(library.names):
-            self._list.addItem(QListWidgetItem(name))
+        group = None
+        for choice in self._choices:
+            if choice.group != group:
+                group = choice.group
+                if group:
+                    head = QListWidgetItem("-- %s --" % group)
+                    head.setFlags(Qt.ItemFlag.NoItemFlags)
+                    self._list.addItem(head)
+            self._list.addItem(QListWidgetItem(choice.key))
         list_col.addWidget(self._list)
         body.addLayout(list_col)
 
@@ -68,8 +105,8 @@ class PlaceSymbolDialog(QDialog):
         # clearance above and below every symbol.  No border line: the symbol
         # simply sits on a field in the canvas background colour.
         max_w = 0.0
-        for n in library.names:
-            sym = library.symbol(n)
+        for choice in self._choices:
+            sym = choice.symbol
             if sym is None:
                 continue
             _x, _y, w, _h = sym.select_box
@@ -143,19 +180,27 @@ class PlaceSymbolDialog(QDialog):
             items = self._list.findItems(pre_select, Qt.MatchExactly)
             if items:
                 self._list.setCurrentItem(items[0])
-            elif self._list.count():
-                self._list.setCurrentRow(0)
-        elif self._list.count():
-            self._list.setCurrentRow(0)
+            else:
+                self._select_first()
+        else:
+            self._select_first()
+
+    def _select_first(self):
+        """Select the first entry that is not a group heading."""
+        for row in range(self._list.count()):
+            if self._list.item(row).flags() & Qt.ItemFlag.ItemIsSelectable:
+                self._list.setCurrentRow(row)
+                return
 
     # ── slots ─────────────────────────────────────────────────────────────────
 
     def _on_selection_changed(self, current, _previous):
-        if current is None:
+        choice = self._by_key.get(current.text()) if current is not None else None
+        if choice is None:
             self._svg.clear()
             self._meta.setText("")
             return
-        sym = self._library.symbol(current.text())
+        sym = choice.symbol
         # Render the symbol through the canvas' own path (paint_symbol) so the
         # embedded text is centred exactly as on a placed component.  Size the
         # preview to the symbol's own extent × DEFAULT_ZOOM, so it shows at the
@@ -180,7 +225,9 @@ class PlaceSymbolDialog(QDialog):
             self._svg.clear()
 
         lines = []
-        if sym is not None:
+        if choice.text:
+            lines.append(html.escape(choice.text).replace("\n", "<br>"))
+        elif sym is not None:
             if sym.description:
                 from .symbol_library import description_to_html
                 lines.append(description_to_html(sym.description))
@@ -191,15 +238,19 @@ class PlaceSymbolDialog(QDialog):
 
     def _on_ok(self):
         current = self._list.currentItem()
-        if current is not None:
-            self._selected = current.text()
+        if current is not None and current.text() in self._by_key:
+            self._selected = self._by_key[current.text()]
             self.accept()
 
     def _on_double_click(self, item):
-        self._selected = item.text()
-        self.accept()
+        if item.text() in self._by_key:
+            self._selected = self._by_key[item.text()]
+            self.accept()
 
     # ── public API ────────────────────────────────────────────────────────────
 
-    def selected_name(self) -> str | None:
+    def selected_choice(self) -> "Choice | None":
         return self._selected
+
+    def selected_name(self) -> str | None:
+        return self._selected.key if self._selected else None

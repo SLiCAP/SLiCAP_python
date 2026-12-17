@@ -4,4 +4,4 @@ Spyder Editor
 
 """
 from .SLiCAP import *
-__version__ = "6.5.2"
+__version__ = "6.5.3"

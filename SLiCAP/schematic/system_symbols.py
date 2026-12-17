@@ -39,10 +39,10 @@ CONSTANT_PREFIX = "K"     # ... of a constant (Anton, 2026-11-17: on the
 BLOCK_PREFIXES = (PREFIX, SOURCE_PREFIX, CONSTANT_PREFIX)
 FLOAT = "float64"         # the type of a pin without a declaration
 # Classes with a hand-drawn symbol in the fixed library (Symbols.system_sym),
-# placed from Circuit -> Symbol like the clock, not from Place function:
+# placed from the library part of Place block like the clock, not from a class:
 # class name -> symbol id. Their symbol metadata must match the class
 # (is_current), which the tests check.
-FIXED_SYMBOLS = {"Signal": "SIGNAL", "Constant": "CONST"}
+FIXED_SYMBOLS = {"float.Signal": "SIGNAL", "float.Constant": "CONST"}
 
 # The programmable filter block (Specs 10.3.3): its symbol is generated
 # from a DESIGN (a createIIR()/createFIR() result), not from a class. The
@@ -52,7 +52,7 @@ FIXED_SYMBOLS = {"Signal": "SIGNAL", "Constant": "CONST"}
 # design (Anton, 2026-11-17, decisions A and B).
 SIGNAL_CLOCK = CLOCK_PIN
 UPDATE_CLOCK = "cu"
-FILTER_CLASS = "Filter"
+FILTER_CLASS = "float.Filter"
 FILTER_PINS = ("x", "y", SIGNAL_CLOCK, UPDATE_CLOCK)
 
 # The clock pins of a rate converter (Specs 19.1, 19.4), in place of cp:
@@ -83,6 +83,7 @@ def declaration(cls) -> dict:
     True for a rate converter, which has the clock pins ci and co in
     place of cp (Specs 19.1)."""
     from SLiCAP.system.function import Function
+    from SLiCAP.system.libs import name_of
     if not (inspect.isclass(cls) and issubclass(cls, Function)) or cls.kind is None:
         raise TypeError("%r is not a function class" % (cls,))
     params = []
@@ -92,7 +93,7 @@ def declaration(cls) -> dict:
         params.append((p.name, _default_text(p.default)))
     types = {pin: np.dtype(cls.types.get(pin, np.float64)).name
              for pin in tuple(cls.inputs) + tuple(cls.outputs)}
-    return {"name": cls.__name__, "kind": cls.kind,
+    return {"name": name_of(cls), "kind": cls.kind,
             "inputs": list(cls.inputs), "outputs": list(cls.outputs),
             "params": params, "types": types,
             "rate": getattr(cls, "input_kernel", None) is not None,
@@ -270,8 +271,8 @@ def filter_params() -> list:
     """The block parameters of a filter block, ``[(name, default), ...]``:
     the parameters of the class ``Filter`` other than its design (Specs
     20.4)."""
-    from SLiCAP.SLiCAPsystem import Filter
-    return [(k, v) for k, v in declaration(Filter)["params"] if k != "design"]
+    return [(k, v) for k, v in declaration(class_named(FILTER_CLASS))["params"]
+            if k != "design"]
 
 
 def filter_symbol_svg(name, controls, doc="", schematic="") -> str:
@@ -314,7 +315,7 @@ def is_old_design_block(symbol) -> bool:
     """True for a filter symbol of the 2026-11-18 form (model ``Filter``,
     the design name a parameter, the lines in the symbol): migrated to
     a library file on load (system_dialect.after_load)."""
-    return symbol.model == FILTER_CLASS and "design" in symbol.params
+    return symbol.model == "Filter" and "design" in symbol.params
 
 
 def old_design_record(symbol, params=None) -> dict:
@@ -335,6 +336,7 @@ def old_design_record(symbol, params=None) -> dict:
 def is_current(symbol, cls) -> bool:
     """Whether library *symbol* still matches the declaration of *cls*:
     the same pins in the same order, the same types and parameter names."""
+    from SLiCAP.system.libs import name_of
     d = declaration(cls)
     clocks = (list(RATE_CLOCKS) if d["rate"]
               else [CLOCK_PIN] if d["kind"] == "clocked" else [])
@@ -343,7 +345,7 @@ def is_current(symbol, cls) -> bool:
     types.update({pin: CLOCK_TYPE for pin in clocks})
     if list(symbol.nodes) != ports or dict(symbol.pin_types) != types:
         return False
-    if cls.__name__ in FIXED_SYMBOLS and not symbol.params:
+    if name_of(cls) in FIXED_SYMBOLS and not symbol.params:
         return True          # its parameters belong to the dialect's editor
     return list(symbol.params) == [k for k, _ in d["params"]]
 
@@ -407,21 +409,22 @@ def check_net(pins, implicit=True) -> list:
 # ---- where the classes come from --------------------------------------------
 
 def builtin_classes(fixed=False, designs=False) -> list:
-    """The function classes of ``SLiCAP.SLiCAPsystem``, in its order,
-    without the classes that have a fixed library symbol unless *fixed*
-    is True, and without the classes whose symbol comes from a design
-    (the filter block) unless *designs* is True: they are not placed
-    from the class."""
-    import SLiCAP.SLiCAPsystem as mod
+    """The function classes of the libraries (``SLiCAP.system.libs``), in
+    the order of the libraries and of their modules, without the classes
+    that have a fixed library symbol unless *fixed* is True, and without
+    the classes whose symbol comes from a design (the filter block)
+    unless *designs* is True: they are not placed from the class."""
     from SLiCAP.system.function import Function
+    from SLiCAP.system.libs import LIBRARIES, name_of
     out = []
-    for name in mod.__all__:
-        obj = getattr(mod, name, None)
-        if (inspect.isclass(obj) and issubclass(obj, Function)
-                and obj.kind is not None and obj.__module__ == mod.__name__
-                and (designs or not getattr(obj, "from_design", False))
-                and (fixed or name not in FIXED_SYMBOLS)):
-            out.append(obj)
+    for module in LIBRARIES.values():
+        for name in module.__all__:
+            obj = getattr(module, name, None)
+            if (inspect.isclass(obj) and issubclass(obj, Function)
+                    and obj.kind is not None and obj.__module__ == module.__name__
+                    and (designs or not getattr(obj, "from_design", False))
+                    and (fixed or name_of(obj) not in FIXED_SYMBOLS)):
+                out.append(obj)
     return out
 
 
@@ -465,14 +468,18 @@ def is_class_file(path) -> bool:
 
 
 def class_named(name, root=None):
-    """The function class *name*: a project class first, then a built-in."""
+    """The function class *name*. A name with a library part,
+    ``float.Add2``, is the class of that library (Specs 2.10). A name
+    without one is a class of the project's ``lib/`` folder. A name
+    without a library part is not looked up in the libraries, and the
+    result is None."""
+    from SLiCAP.system.libs import class_of, split_name
+    if split_name(name)[0] is not None:
+        return class_of(name)
     if root is not None:
         for cls in project_classes(root)[0]:
             if cls.__name__ == name:
                 return cls
-    for cls in builtin_classes(fixed=True, designs=True):
-        if cls.__name__ == name:
-            return cls
     return None
 
 

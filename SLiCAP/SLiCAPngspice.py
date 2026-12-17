@@ -1888,14 +1888,26 @@ def _get_param_defs(netlist: str) -> dict:
 _NOT_A_PARAM = {"pi", "e", "temper", "time", "hertz", "true", "false"}
 _IDENT = re.compile(r'(?<![\w.])([A-Za-z_]\w*)\b(?!\s*\()')
 
+# NGspice vector references in an expression: their arguments are node and
+# device names, not parameters. ``v(out)``, ``i(v1)``, ``vdb(a,b)`` and the
+# other voltage and current vectors, ``@m1[gm]`` (a device parameter) and
+# ``v1#branch`` (a branch current). ``I(V1)`` was listed as the parameter
+# V1 until 2026-12-17 (Anton: V1 is a reference designator).
+_VECTOR_REF = re.compile(
+    r'\b(?:v|i|vm|vp|vr|vi|vdb|vph|im|ip|ir|ii|idb|iph)\s*\([^()]*\)'
+    r'|@[\w.]+\[[^\]]*\]'
+    r'|[\w.]+#\w+',
+    re.IGNORECASE)
+
 
 def _expression_params(text: str) -> list[str]:
     """The parameter names an NGspice expression refers to, in order of
     appearance: identifiers that are not function calls (``sqrt(``), not
-    numbers with a scale factor (``2meg``, ``1e-9``) and not the words of
+    the arguments of a vector reference (``i(v1)``, ``v(out)``, ``@m1[gm]``,
+    ``v1#branch``, :data:`_VECTOR_REF`), not numbers with a scale factor (``2meg``, ``1e-9``) and not the words of
     :data:`_NOT_A_PARAM`."""
     out = []
-    for name in _IDENT.findall(text):
+    for name in _IDENT.findall(_VECTOR_REF.sub(" ", text)):
         if name.lower() in _NOT_A_PARAM or name in out:
             continue
         out.append(name)

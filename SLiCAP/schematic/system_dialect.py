@@ -69,7 +69,7 @@ def component_editor(item):
     """The dialect's own editor of a block: the Signal dialog for a
     signal source (Specs 6.1.2: one symbol whose waveform selects the
     parameter fields); None for every other block."""
-    if (item.model or item.symbol_name) == "Signal":
+    if (item.model or item.symbol_name) == "float.Signal":
         return ("Define signal…", edit_signal)
     return None
 
@@ -84,10 +84,13 @@ def properties_extra(item, panel=None):
     design and is fixed: Design... changes it (Anton, 2026-11-19: a
     model typed as XT1 on an XT3 block named a design that did not
     exist, and the next load set it back). None for every other block."""
+    views = _code_views(item, panel)
     if not symbols.is_design_block(item.symbol):
-        return None
+        return {"views": views} if views else None
     design = item.symbol.name
     out = {"fixed": ("model",)}
+    if views:
+        out["views"] = views
     if panel is not None:
         out["actions"] = [("Design\u2026 (%s)" % design_file_of(panel, design),
                            lambda: _edit_filter(panel, item))]
@@ -101,6 +104,67 @@ def properties_extra(item, panel=None):
     out["descend"] = (text, path if path.is_file() else None,
                       str(rel) if path.is_file() else "Schematic not found: %s" % rel)
     return out
+
+
+def _code_views(item, panel) -> list:
+    """The button "Python code..." of a block whose function class is
+    known: ``[(text, function)]``, else an empty list. A filter block runs
+    the class ``Filter`` whatever its design is called. A clock, a port or
+    a hierarchical block has no function class and no button."""
+    if panel is None:
+        return []
+    if symbols.is_design_block(item.symbol):
+        name = symbols.FILTER_CLASS
+    else:
+        name = item.model or item.symbol_name
+    cls = symbols.class_named(name, _project_root(panel))
+    if cls is None:
+        return []
+    return [("Python code\u2026", lambda: show_block_code(panel, item, cls))]
+
+
+def show_block_code(panel, item, cls) -> None:
+    """Open the code viewer on function class *cls* for block *item*. The
+    parameters shown are those of the block as the Properties dialog holds
+    them: numbers or expressions, not yet evaluated."""
+    from SLiCAP.system.program import block_code
+    from .block_code_dialog import BlockCodeDialog
+    params = ", ".join("%s = %s" % kv for kv in item.params.items()
+                       if not kv[0].startswith("_"))
+    from SLiCAP.system.libs import name_of
+    summary = "%s is a %s. Parameters: %s." % (item.instance_id, name_of(cls),
+                                                 params or "none")
+    front = []
+    if symbols.is_design_block(item.symbol):
+        front.append(("Difference equation", _equation_tab(panel, item)))
+    dlg = BlockCodeDialog("Python code of %s" % item.instance_id,
+                          block_code(cls), summary, panel, front_tabs=front)
+    dlg.exec()
+
+
+def _equation_tab(panel, item):
+    """The tab "Difference equation" of a filter block. The design file is
+    run in a child process, as at placement, to learn the parameter pins.
+    A filter that needs no values shows its text at once. Otherwise the tab
+    has a field for each pin, and Calculate runs the design again with
+    the values (``describe_design``)."""
+    from .block_code_dialog import EquationTab
+    from .netlist import NetlistError
+    from .system_script import describe_design, _number
+    root = _project_root(panel)
+    design = item.symbol.name
+    file = design_file_of(panel, design)
+
+    def calculate(values, clock):
+        return describe_design(root, file, design, values, clock)
+
+    try:
+        found = describe_design(root, file, design)
+    except NetlistError as exc:
+        return EquationTab([], False, calculate, _number, first="\n".join(exc.errors))
+    needs_clock = (not found["stationary"]) and found["kind"] != "fir"
+    return EquationTab(found["pins"], needs_clock, calculate, _number,
+                       first=found["text"] or found["error"])
 
 
 def check_nets(components, wires, implicit=True) -> list:
@@ -443,8 +507,9 @@ def after_load(panel) -> list:
                   + (system_script.CLOCK_NODE,))]
     if not comps:
         return []
-    classes = {c.__name__: c for c in symbols.builtin_classes()}
-    classes.update({c.__name__: c for c in symbols.project_classes(root)[0]})
+    from SLiCAP.system.libs import name_of
+    classes = {name_of(c): c for c in symbols.builtin_classes()}
+    classes.update({name_of(c): c for c in symbols.project_classes(root)[0]})
     done, dropped, moved, reported = [], [], [], []
     _report_old_clock(panel, reported)
     for name in sorted({c.symbol_name for c in comps}):
@@ -690,13 +755,9 @@ def _reconcile_params(comp, symbol) -> list:
 # ---- the Circuit menu ----------------------------------------------------------
 
 def add_circuit_actions(panel, menu) -> None:
-    """The entries that place a function block: from an existing class, or
-    from a new class written as a skeleton into the project's lib/."""
-    act = QAction("Place &function…", panel)
-    act.setToolTip("Place a block for a function class of SLiCAP or of this "
-                   "project's lib/ folder; the symbol is generated from the class")
-    act.triggered.connect(lambda: _on_place_function(panel))
-    menu.addAction(act)
+    """The entry that scaffolds a function block: a new class written as a
+    skeleton into the project's lib/. Placing a block of any kind is the
+    entry Block... that the window builds for every dialect."""
     act = QAction("New f&unction…", panel)
     act.setToolTip("Write the skeleton of a new function class into lib/<Name>.py "
                    "and place its block")
@@ -1615,97 +1676,91 @@ def _place_class(panel, cls) -> None:
     """Generate (or refresh) the symbol of *cls* in the project's lib/ and
     start placing it."""
     svg_text = symbols.symbol_svg(cls)
-    sym = panel.adopt_symbol(cls.__name__, svg_text)
+    from SLiCAP.system.libs import name_of
+    sym = panel.adopt_symbol(name_of(cls), svg_text)
     if sym is None:
-        QMessageBox.critical(panel, "Place function",
-                             "Could not load the symbol of %s." % cls.__name__)
+        QMessageBox.critical(panel, "Place block",
+                             "Could not load the symbol of %s." % name_of(cls))
         return
     panel._scene.start_placement(sym.name, panel._library.svg_bytes(sym.name))
 
 
-_FILTER_ENTRY = "__filter__"        # the list entry of the designed filter
+# The library symbols that the Place block dialog does not list. PROBE has
+# no netlister yet: it was left out of the list on 2026-12-17 (Anton: "only
+# the probe has not been wired, leave it out for now"). Its symbol stays in
+# the library, so a schematic that holds one still loads.
+UNWIRED_SYMBOLS = ("PROBE",)
+
+# What OK on an entry of the Place block dialog does.
+_LIBRARY, _CLASS, _FILTER, _PROBLEM = "library", "class", "filter", "problem"
+
+_FILTER_TEXT = ("A filter of any order, realised as second-order sections in "
+                "one block. The free symbols of the transfer become its "
+                "parameter pins. OK opens the filter design dialog.")
 
 
-class PlaceFunctionDialog(QDialog):
-    """Choose what to place: a function class, the built-in ones and the
-    project's own, or a filter designed from a Laplace result of the
-    Design data, the entry "Filter" (Specs 10.3; Anton, 2026-11-17:
-    filter design is part of placing a function). OK on that entry
-    opens the ``FilterDesignDialog``."""
-
-    def __init__(self, root, parent=None):
-        super().__init__(parent, Qt.Window)
-        self.setWindowTitle("Place function")
-        self.setMinimumWidth(chars(self, 70))
-        self._classes = {}
-        lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Function (the symbol is generated from it):"))
-        self._list = QListWidget()
-        lay.addWidget(self._list, 1)
-        self._info = QLabel("")
-        self._info.setWordWrap(True)
-        lay.addWidget(self._info)
-        head = QListWidgetItem("-- Design --")
-        head.setFlags(Qt.ItemFlag.NoItemFlags)
-        self._list.addItem(head)
-        self._filter_item = QListWidgetItem(
-            "%-12s %s" % ("Filter", "IIR or FIR filter from a Laplace transfer "
-                          "function, any order"))
-        self._filter_item.setData(Qt.ItemDataRole.UserRole, _FILTER_ENTRY)
-        self._list.addItem(self._filter_item)
-        own, problems = symbols.project_classes(root)
-        self._fill("This project (lib/)", own)
-        self._fill("SLiCAP", symbols.builtin_classes())
-        if problems:
-            lay.addWidget(QLabel("Not loadable from lib/:\n  " + "\n  ".join(problems)))
-        self._list.currentItemChanged.connect(self._show)
-        self._list.itemDoubleClicked.connect(lambda _: self.accept())
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        lay.addWidget(buttons)
-
-    def _fill(self, title, classes):
-        if not classes:
-            return
-        head = QListWidgetItem("-- %s --" % title)
-        head.setFlags(Qt.ItemFlag.NoItemFlags)
-        self._list.addItem(head)
-        for cls in classes:
-            d = symbols.declaration(cls)
-            item = QListWidgetItem("%-12s %s" % (d["name"], d["doc"]))
-            item.setData(Qt.ItemDataRole.UserRole, d["name"])
-            self._classes[d["name"]] = cls
-            self._list.addItem(item)
-
-    def filter_selected(self) -> bool:
-        item = self._list.currentItem()
-        return item is not None and item.data(Qt.ItemDataRole.UserRole) == _FILTER_ENTRY
-
-    def _show(self, item, _previous=None):
-        if self.filter_selected():
-            self._info.setText("A filter of any order, realised as second-order "
-                               "sections in one block; the free symbols of the "
-                               "transfer become its parameter pins. OK opens the "
-                               "filter design dialog.")
-            return
-        cls = self.selected_class() if item else None
-        if cls is None:
-            self._info.setText("")
-            return
-        d = symbols.declaration(cls)
-        self._info.setText(
-            "%s function. Inputs: %s. Outputs: %s.%s Parameters: %s."
-            % (d["kind"].capitalize(), ", ".join(d["inputs"]) or "none",
+def _class_text(cls) -> str:
+    """The description of a function class: the symbol's own text, then
+    its pins and parameters."""
+    d = symbols.declaration(cls)
+    return ("%s function. %s\nInputs: %s. Outputs: %s.%s Parameters: %s."
+            % (d["kind"].capitalize(), d["doc"],
+               ", ".join(d["inputs"]) or "none",
                ", ".join(d["outputs"]) or "none",
                " Clock pin." if d["kind"] == "clocked" else "",
                ", ".join(k for k, _ in d["params"]) or "none"))
 
-    def selected_class(self):
-        item = self._list.currentItem()
-        if item is None:
-            return None
-        return self._classes.get(item.data(Qt.ItemDataRole.UserRole))
+
+def block_choices(panel) -> tuple:
+    """The entries of the Place block dialog and what each one does.
+
+    Returns ``(choices, actions)``. *choices* is the list for
+    ``PlaceSymbolDialog``. *actions* maps the key of an entry to
+    ``(what, payload)``: a library symbol name, a function class, the
+    filter design, or a problem that cannot be placed. One list holds
+    every kind of block, because a source, a port, a function and a
+    filter are all blocks with pins to the designer."""
+    from .place_symbol_dialog import Choice
+    from .symbol_library import symbol_from_text
+    from SLiCAP.system.libs import name_of, split_name
+    library = panel._library
+    choices, actions = [], {}
+    own, problems = symbols.project_classes(_project_root(panel))
+    builtin = symbols.builtin_classes()
+    class_names = {name_of(c) for c in own} | {name_of(c) for c in builtin}
+    class_names.add(symbols.FILTER_CLASS)
+
+    fixed, designs = [], []
+    for name in sorted(library.names):
+        if name in UNWIRED_SYMBOLS or name in class_names:
+            continue
+        sym = library.symbol(name)
+        (designs if sym is not None and sym.is_design else fixed).append(name)
+    for name in fixed:
+        choices.append(Choice(name, "Sources, ports and hierarchical blocks",
+                              library.symbol(name)))
+        actions[name] = (_LIBRARY, name)
+
+    choices.append(Choice("Filter", "Design", None, _FILTER_TEXT))
+    actions["Filter"] = (_FILTER, None)
+    for name in designs:
+        choices.append(Choice(name, "Design", library.symbol(name)))
+        actions[name] = (_LIBRARY, name)
+
+    for cls in own + builtin:
+        name = name_of(cls)
+        library_name = split_name(name)[0]
+        title = ("Library %s" % library_name if library_name
+                 else "This project (lib/)")
+        choices.append(Choice(name, title,
+                              symbol_from_text(symbols.symbol_svg(cls)),
+                              _class_text(cls)))
+        actions[name] = (_CLASS, cls)
+    for text in problems:
+        key = text.split(":")[0].strip()
+        choices.append(Choice(key, "Not loadable from lib/", None, text))
+        actions[key] = (_PROBLEM, text)
+    return choices, actions
 
 
 class FilterDesignDialog(QDialog):
@@ -2093,19 +2148,30 @@ def circuit_data(root, rel) -> dict:
     return _circuit_data(root, rel)
 
 
-def _on_place_function(panel) -> None:
+def on_place_block(panel, pre_select=None) -> None:
+    """System > Block…: pick a block of any kind and start placing it.
+    The dialog is the symbol picker with the entries of ``block_choices``.
+    OK on "Filter" opens the filter design dialog first (Anton, 2026-11-18),
+    OK on a function class generates its symbol into lib/ first."""
+    from .place_symbol_dialog import PlaceSymbolDialog
     root = _project_root(panel)
-    dlg = PlaceFunctionDialog(root, panel)
-    if not dlg.exec():
+    choices, actions = block_choices(panel)
+    dlg = PlaceSymbolDialog(panel._library, panel, pre_select=pre_select,
+                            choices=choices, title="Place block",
+                            prompt="Select a block:")
+    if not dlg.exec() or dlg.selected_name() is None:
         return
-    if dlg.filter_selected():
-        # the design has a dialog of its own, opened by OK on the entry
-        # "Filter" (Anton, 2026-11-18)
+    what, payload = actions[dlg.selected_name()]
+    if what == _FILTER:
         design = FilterDesignDialog(root, panel, taken=panel._library.names)
         if design.exec():
             _place_filter(panel, design.name(), design.text())
-    elif dlg.selected_class() is not None:
-        _place_class(panel, dlg.selected_class())
+    elif what == _CLASS:
+        _place_class(panel, payload)
+    elif what == _LIBRARY:
+        svg = panel._library.svg_bytes(payload)
+        if svg is not None:
+            panel._scene.start_placement(payload, svg)
 
 
 def _filter_doc(name, found) -> str:
@@ -2393,7 +2459,7 @@ class SignalDialog(QDialog):
 
     def __init__(self, params, prop_display=None, title="Signal", parent=None):
         super().__init__(parent, Qt.Window)
-        from SLiCAP.SLiCAPsystem import WAVEFORMS
+        from SLiCAP.system.libs.floating import WAVEFORMS
         from PySide6.QtWidgets import QStackedWidget, QWidget, QPushButton, QHBoxLayout
         self._params = params
         self._prop_display = prop_display

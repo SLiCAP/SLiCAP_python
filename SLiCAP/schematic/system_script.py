@@ -43,7 +43,7 @@ OLD_DRIVEN_CLOCK = "CLKF"                    # ONE symbol since 2026-12-01: the
                                              # driven clock is a CLK with f wired
                                              # (Specs 15.1, migrated on loading)
 CLOCK_NODE = "CLKNODE"
-CONSTANT = "Constant"                        # the model of the CONST symbol: the
+CONSTANT = "float.Constant"                  # the model of the CONST symbol: the
                                              # one driver of f the sheet can read
                                              # before a run (nominal_frequency)
 UNWIRED = "?"                                # local net of a pin on no wire
@@ -296,8 +296,7 @@ def flatten(components, wires, root, flat=None, prefix="", port_nets=None,
             # must leave out of the hyperperiod
             flat.designs[name] = (block.symbol.name, symbols.design_controls(block.symbol))
             if descend and block.model not in flat.classes:
-                import SLiCAP.SLiCAPsystem as sls
-                flat.classes[block.model] = sls.Filter
+                flat.classes[block.model] = symbols.class_named(symbols.FILTER_CLASS)
             flat.functions.append(block)
             continue
         if symbols.is_old_design_block(block.symbol):
@@ -646,12 +645,13 @@ def wiring(flat, implicit_casts=True):
 def _defaults(cls, params):
     """The default of every constructor parameter of *cls*, plus the
     waveform parameters of a ``Signal``."""
+    from SLiCAP.system.libs import name_of
     out = {}
     for p in list(inspect.signature(cls.__init__).parameters.values())[1:]:
         if p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             out[p.name] = p.default
-    if cls.__name__ == "Signal":
-        from SLiCAP.SLiCAPsystem import WAVEFORMS
+    if name_of(cls) == "float.Signal":
+        from SLiCAP.system.libs.floating import WAVEFORMS
         out.update(WAVEFORMS.get(params.get("waveform", "").strip(), {}))
     return out
 
@@ -717,8 +717,9 @@ def _arguments(block, cls, params=(), scope="P"):
     """The constructor call's argument text of *block*; *params* are the
     names of the parameters its diagram defines, *scope* the variable of
     its scope."""
+    from SLiCAP.system.libs import name_of
     defaults = _defaults(cls, block.params)
-    if cls.__name__ == "Signal" and not block.params.get("waveform", "").strip():
+    if name_of(cls) == "float.Signal" and not block.params.get("waveform", "").strip():
         raise ValueError("%s: the signal has no waveform yet; double-click the "
                          "symbol to define it" % block.name)
     parts = []
@@ -774,6 +775,7 @@ def build_run_script(components, wires, input_path, root=None,
     node_of_net = clock_tree(flat, symbolic=True)[1]
     if not tree.domains:
         errors.append("no function is clocked: the clock tree has no domain")
+    from SLiCAP.system.libs import script_name
     lines_add = []
     for b in flat.functions:
         cls = flat.classes.get(b.model)
@@ -792,7 +794,7 @@ def build_run_script(components, wires, input_path, root=None,
                 errors.append(str(exc))
                 continue
             lines_add.append("    blk = system.add(%s(check_design(designs, %s, %r)%s), %s%s)"
-                             % (cls.__name__, quoted(design), controls,
+                             % (script_name(cls), quoted(design), controls,
                                 ", " + args if args else "", quoted(b.name), dom))
             if controls:
                 upd = flat.updater_name(b.name)
@@ -811,7 +813,7 @@ def build_run_script(components, wires, input_path, root=None,
             errors.append(str(exc))
             continue
         lines_add.append("    system.add(%s(%s), %s%s)"
-                         % (cls.__name__, args, quoted(b.name), dom))
+                         % (script_name(cls), args, quoted(b.name), dom))
     designs = sorted({d for d, _ in flat.designs.values()})
     errors += missing_designs(designs, libraries, root)
     if flat.errors or errors:
@@ -1065,7 +1067,7 @@ def with_create_line(text, name, kind="IIR", method="bilinear", length=64,
 _PROBE = r'''
 import json, sys
 file, name, out_path = sys.argv[1:4]
-from SLiCAP.SLiCAPsystem import load_designs, filter_pins
+from SLiCAP.system.design import load_designs, filter_pins
 d = load_designs([file])
 if name not in d:
     raise NameError("%s does not assign the design %s (it assigns %s)"
@@ -1080,6 +1082,64 @@ with open(out_path, "w", encoding="utf-8") as f:
                       else getattr(d, "ts_param", None)),
                "window": d.window or ""}, f)
 '''
+
+
+_DESCRIBE = r'''
+import json, sys
+file, name, in_path, out_path = sys.argv[1:5]
+from SLiCAP.system.design import load_designs, filter_pins
+from SLiCAP.system.libs.floating import Filter
+given = json.load(open(in_path, encoding="utf-8"))
+d = load_designs([file])
+if name not in d:
+    raise NameError("%s does not assign the design %s (it assigns %s)"
+                    % (file, name, ", ".join(sorted(d)) or "nothing"))
+d = d[name]
+out = {"pins": filter_pins(d), "stationary": bool(d.stationary),
+       "kind": str(d.dataType), "text": None, "error": None}
+values, Ts = given["values"], given["Ts"]
+needs_values = out["pins"] or (not d.stationary and d.dataType != "fir")
+if values is not None or not needs_values:
+    try:
+        out["text"] = Filter(d).implementation(Ts, values)
+    except ValueError as exc:
+        out["error"] = str(exc)
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(out, f)
+'''
+
+
+def describe_design(root, file, name, values=None, Ts=None, timeout=600) -> dict:
+    """Run the library *file* in a child process, as ``probe_design`` does,
+    and describe the implementation of the design *name* by
+    ``FilterResult.implementation``: ``{"pins", "stationary", "kind",
+    "text", "error"}``. *pins* are the parameter pins whose values the
+    description needs, *values* is ``{pin: number}`` or None, *Ts* is the
+    clock period of a non-stationary filter. *text* is None until the
+    values are given, unless the filter needs none. *error* holds the
+    message when the values do not give a filter, for example a pin
+    without a value. Raises ``NetlistError`` when the file fails."""
+    import subprocess
+    import sys
+    import tempfile
+    import json
+    root = Path(root)
+    with tempfile.TemporaryDirectory() as tmp:
+        in_path = Path(tmp) / "in.json"
+        out_path = Path(tmp) / "out.json"
+        in_path.write_text(json.dumps({"values": values, "Ts": Ts}), encoding="utf-8")
+        cmd = [sys.executable, "-c", _DESCRIBE, str(file), name,
+               str(in_path), str(out_path)]
+        try:
+            res = subprocess.run(cmd, cwd=str(root), capture_output=True, text=True,
+                                 timeout=timeout,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired:
+            raise NetlistError(["%s did not finish in %d s" % (file, timeout)])
+        if res.returncode != 0 or not out_path.exists():
+            tail = [l for l in (res.stderr or res.stdout).strip().splitlines() if l.strip()]
+            raise NetlistError(["%s failed:" % file] + tail[-6:])
+        return json.loads(out_path.read_text(encoding="utf-8"))
 
 
 def design_schematic(text):
@@ -1114,7 +1174,7 @@ def probe_design(root, file, name, timeout=600) -> dict:
     the file, at placement and after an edit), and report the design
     *name* it assigns: ``{"params", "expr", "kind", "method", "length",
     "stationary", "Ts", "window"}``; "params" are the parameter pins of
-    the block (``SLiCAPsystem.filter_pins``). Raises ``NetlistError`` with
+    the block (``SLiCAP.system.design.filter_pins``). Raises ``NetlistError`` with
     the child's error when the file fails. The schematic of the design is
     read from its text, ``design_schematic()``."""
     import subprocess
