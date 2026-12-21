@@ -56,11 +56,6 @@ _NGSPICE_MODEL_TYPES = ["D", "NPN", "PNP", "NJF", "PJF", "NMOS", "PMOS", "NMF", 
                         "VDMOS", "R", "C", "L", "SW", "CSW", "URC", "LTRA"]
 
 
-def _find_slicap_preamble() -> str:
-    from .parameter_dialog import _find_slicap_preamble as _find
-    return _find()
-
-
 class ModelDialog(QDialog):
     """Add / Edit a .model definition."""
 
@@ -104,9 +99,9 @@ class ModelDialog(QDialog):
         # ── preamble row ──────────────────────────────────────────────────────
         prow = QHBoxLayout()
         prow.addWidget(QLabel("Preamble:"))
-        self._preamble_edit = QLineEdit(preamble_path or _find_slicap_preamble())
+        self._preamble_edit = QLineEdit(preamble_path)
         self._preamble_edit.setReadOnly(True)
-        self._preamble_edit.setPlaceholderText("(default: amsmath + amssymb)")
+        self._preamble_edit.setPlaceholderText("(default: SLiCAP preamble)")
         self._preamble_edit.setMinimumWidth(chars(self._preamble_edit, 37))
         browse_btn = QPushButton("Browse…")
         browse_btn.clicked.connect(self._browse_preamble)

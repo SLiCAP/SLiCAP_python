@@ -88,7 +88,7 @@ SLiCAP comes with a KiCAD SPICE symbol library for all standard NGspice devices 
 Completing and testing the installation
 =======================================
 
-After installing or updating SLiCAP, you can use it as any other Python package. On its first import, SLiCAP creates a main configuration file in the folder ``SLiCAP`` of the **user home directory**: ``~/SLiCAP/SLiCAP.ini``. Commands for programs found on the search PATH or in their default MS-Windows install locations (e.g. ``C:\Spice64\bin`` for NGspice) are filled in automatically. SLiCAP does **not** search the disk and does not access the internet.
+After installing or updating SLiCAP, you can use it as any other Python package. On its first import, SLiCAP creates a main configuration file in the folder ``.SLiCAP`` of the **user home directory**: ``~/.SLiCAP/SLiCAP.ini``. Commands for programs found on the search PATH or in their default MS-Windows install locations (e.g. ``C:\Spice64\bin`` for NGspice) are filled in automatically. SLiCAP does **not** search the disk and does not access the internet.
 
 .. admonition:: First import
 
@@ -96,14 +96,14 @@ After installing or updating SLiCAP, you can use it as any other Python package.
 
         >>> import SLiCAP as sl
 
-        Generating main configuration file: /home/USR/SLiCAP/SLiCAP.ini
+        Generating main configuration file: /home/USR/.SLiCAP/SLiCAP.ini
 
 Main configuration
 ==================
 
 Programs that were not detected automatically (under MS-Windows most
 installers do not extend the search PATH) are configured in the
-**[commands]** section of ``~/SLiCAP/SLiCAP.ini`` (see the examples below). Edit
+**[commands]** section of ``~/.SLiCAP/SLiCAP.ini`` (see the examples below). Edit
 this file in a text editor. The SLiCAP GUI (started with the ``slicap``
 command) opens it with :menuselection:`File --> Edit main configuration
 file`.
@@ -129,7 +129,7 @@ Below an **example** of the command section for user "USR" under MS-Windows with
     dvisvgm = C:\Users\<USR>\AppData\Local\Programs\MiKTeX\miktex\bin\x64\dvisvgm.EXE
     slicap_det = 
 
-Below an **example** of the command section for user "USR" under **Linux** or **MacOS** with default installation of LTspice under *wine*. The main configuration file is located at: ~/SLiCAP/SLiCAP.ini:
+Below an **example** of the command section for user "USR" under **Linux** or **MacOS** with default installation of LTspice under *wine*. The main configuration file is located at: ~/.SLiCAP/SLiCAP.ini:
 
 .. code-block:: python
 

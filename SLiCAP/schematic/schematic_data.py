@@ -37,6 +37,18 @@ _SYMBOL_PARAMS_REMOVED: dict[str, tuple[str, ...]] = {
 }
 
 
+def _portable_preamble(path: str) -> str:
+    """Return "" for the SLiCAP preamble, else *path* unchanged.
+
+    Files written before 2026-12-18 store the absolute path of
+    ``preambuleSLiCAP.tex`` of the machine that wrote them.  An empty path
+    means "the SLiCAP preamble of the current user", so such a path is
+    migrated here, on load.  The file is rewritten on the next save.
+    """
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    return "" if name == "preambuleSLiCAP.tex" else path
+
+
 @dataclass
 class DocumentProperties:
     title:          str   = ""
@@ -704,7 +716,7 @@ class SchematicData:
             LatexFragmentData(
                 x=f["x"], y=f["y"],
                 latex_code=f.get("latex_code", ""),
-                preamble_path=f.get("preamble_path", ""),
+                preamble_path=_portable_preamble(f.get("preamble_path", "")),
                 svg_b64=f.get("svg_b64", ""),
                 display_width=f.get("display_width", 200),
                 display_height=f.get("display_height", 100),
@@ -719,7 +731,7 @@ class SchematicData:
             ParameterData(
                 x=pd["x"], y=pd["y"],
                 params=[list(pair) for pair in pd.get("params", [])],
-                preamble_path=pd.get("preamble_path", ""),
+                preamble_path=_portable_preamble(pd.get("preamble_path", "")),
                 svg_b64=pd.get("svg_b64", ""),
                 display_width=pd.get("display_width", 200),
                 display_height=pd.get("display_height", 80),
@@ -779,7 +791,7 @@ class SchematicData:
                 model_type=m.get("model_type", ""),
                 simulator=m.get("simulator", "SLiCAP"),
                 params=[list(p) for p in m.get("params", [])],
-                preamble_path=m.get("preamble_path", ""),
+                preamble_path=_portable_preamble(m.get("preamble_path", "")),
                 svg_b64=m.get("svg_b64", ""),
                 display_width=m.get("display_width", 200),
                 display_height=m.get("display_height", 80),

@@ -986,6 +986,34 @@ background = BackgroundRenders()
 
 # ── standalone fragment rendering ─────────────────────────────────────────────
 
+SLICAP_PREAMBLE = "preambuleSLiCAP.tex"
+
+
+def default_preamble_file() -> str:
+    """Path of the SLiCAP preamble of the CURRENT project, or "" if absent.
+
+    The project's copy in its tex folder (``ini.tex_path``) comes first.
+    SLiCAP puts it there and the user may edit it.  The copy in the
+    installation (``latexfiles`` of SLiCAP.ini) is the fallback.
+
+    A schematic file never stores this path: an empty preamble path in a
+    schematic means "the SLiCAP preamble", so a schematic can be copied to
+    another user or project (Anton, 2026-12-18).  Storing the absolute path
+    of the default preamble in the schematic was REJECTED: the path does
+    not exist on another machine and the render fell back silently to
+    amsmath only.
+    """
+    try:
+        import SLiCAP.SLiCAPconfigure as _ini
+        for folder in (_ini.tex_path, _ini.latex_files):
+            candidate = Path(folder) / SLICAP_PREAMBLE
+            if candidate.is_file():
+                return str(candidate)
+    except Exception:
+        pass
+    return ""
+
+
 def render_latex_raw(latex_code: str,
                      preamble_path: str = "",
                      max_width: str = "",
@@ -995,8 +1023,10 @@ def render_latex_raw(latex_code: str,
     Compile arbitrary LaTeX code to SVG via pdflatex + dvisvgm.
 
     latex_code is inserted verbatim inside a standalone document.
-    If preamble_path is a readable file its content is included before
-    \\begin{document}; otherwise amsmath + amssymb are loaded.
+    If preamble_path is empty, the SLiCAP preamble of the current user is
+    used (:func:`default_preamble_file`).  If preamble_path is a readable
+    file its content is included before \\begin{document}.  If no preamble
+    can be found, amsmath + amssymb are loaded.
 
     *generated* marks code that SLiCAP built (a table of
     :func:`slicap_table`): it changes no counter or definition, so in a
@@ -1011,6 +1041,8 @@ def render_latex_raw(latex_code: str,
     """
     if not _latex_installed():
         return None, "pdflatex or dvisvgm not found"
+    if not preamble_path:
+        preamble_path = default_preamble_file()
     if preamble_path:
         p = Path(preamble_path)
         preamble = (p.read_text(encoding="utf-8", errors="replace")

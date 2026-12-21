@@ -18,7 +18,6 @@ The table's on-canvas SCALE is a schematic preference (Preferences →
 """
 from __future__ import annotations
 
-import configparser
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -30,32 +29,6 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 from .row_table import RowTable
 from .sizing import chars
-
-
-def _find_slicap_preamble() -> str:
-    try:
-        import importlib
-        sl = importlib.import_module("SLiCAP")
-        install_path = getattr(getattr(sl, "ini", None), "install_path", None)
-        if install_path:
-            c = Path(install_path) / "tex" / "preambuleSLiCAP.tex"
-            if c.exists():
-                return str(c)
-    except Exception:
-        pass
-    ini = Path.home() / "SLiCAP.ini"
-    if ini.exists():
-        try:
-            cfg = configparser.ConfigParser()
-            cfg.read(str(ini))
-            install_path = cfg.get("install", "installpath", fallback="")
-            if install_path:
-                c = Path(install_path) / "tex" / "preambuleSLiCAP.tex"
-                if c.exists():
-                    return str(c)
-        except Exception:
-            pass
-    return ""
 
 
 class ParameterDialog(QDialog):
@@ -87,9 +60,9 @@ class ParameterDialog(QDialog):
         # ── preamble row ──────────────────────────────────────────────────────
         prow = QHBoxLayout()
         prow.addWidget(QLabel("Preamble:"))
-        self._preamble_edit = QLineEdit(preamble_path or _find_slicap_preamble())
+        self._preamble_edit = QLineEdit(preamble_path)
         self._preamble_edit.setReadOnly(True)
-        self._preamble_edit.setPlaceholderText("(default: amsmath + amssymb)")
+        self._preamble_edit.setPlaceholderText("(default: SLiCAP preamble)")
         self._preamble_edit.setMinimumWidth(chars(self._preamble_edit, 37))
         browse_btn = QPushButton("Browse…")
         browse_btn.clicked.connect(self._browse_preamble)

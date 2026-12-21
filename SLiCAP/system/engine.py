@@ -68,7 +68,7 @@ class RunResult:
     ``reason``   why the mode is "python", or ""
     ``compile_seconds`` time of the compilation, 0 in python mode
     ``compile_cached`` True when the compiled program was loaded from the
-                 disk (``~/SLiCAP/cache``) and not compiled
+                 disk (``~/.SLiCAP/cache``) and not compiled
     ``pid``      the process that made the run
     ``program``  the source of the tick program
     ``clock_errors`` ``{domain: (ticks, largest |e|/T)}`` of the domains

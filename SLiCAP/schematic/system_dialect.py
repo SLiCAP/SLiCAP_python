@@ -25,7 +25,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QComboBox,
                                QFormLayout, QGroupBox, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox,
+                               QInputDialog, QListWidget, QListWidgetItem, QMessageBox,
                                QPushButton, QRadioButton,
                                QSpinBox, QVBoxLayout, QWidget)
 
@@ -1674,13 +1674,23 @@ def _project_root(panel):
 
 def _place_class(panel, cls) -> None:
     """Generate (or refresh) the symbol of *cls* in the project's lib/ and
-    start placing it."""
-    svg_text = symbols.symbol_svg(cls)
+    start placing it. For a class whose pins depend on a parameter the
+    dialog asks for the value first (Specs 2.7.2)."""
     from SLiCAP.system.libs import name_of
-    sym = panel.adopt_symbol(name_of(cls), svg_text)
+    size = None
+    if symbols.sized(cls):
+        size, ok = QInputDialog.getInt(
+            panel, "Place block",
+            "Value of %s for %s (the number of pins):" % (cls.size_param, name_of(cls)),
+            symbols.default_size(cls), 2, 256)
+        if not ok:
+            return
+    svg_text = symbols.symbol_svg(cls, size)
+    name = symbols.sized_name(cls, size) if size is not None else name_of(cls)
+    sym = panel.adopt_symbol(name, svg_text)
     if sym is None:
         QMessageBox.critical(panel, "Place block",
-                             "Could not load the symbol of %s." % name_of(cls))
+                             "Could not load the symbol of %s." % name)
         return
     panel._scene.start_placement(sym.name, panel._library.svg_bytes(sym.name))
 
@@ -1734,6 +1744,8 @@ def block_choices(panel) -> tuple:
     for name in sorted(library.names):
         if name in UNWIRED_SYMBOLS or name in class_names:
             continue
+        if symbols.sized_class_of(name, own + builtin) is not None:
+            continue                    # a placed size of a class: placed from the class
         sym = library.symbol(name)
         (designs if sym is not None and sym.is_design else fixed).append(name)
     for name in fixed:

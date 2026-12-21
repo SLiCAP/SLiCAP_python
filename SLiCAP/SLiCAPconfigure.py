@@ -2,7 +2,7 @@
 """
 SLiCAP scripts for configuration management.
 
-#. Main configuration is stored in ~/SLiCAP/SLiCAP.ini
+#. Main configuration is stored in ~/.SLiCAP/SLiCAP.ini
 #. Project configuration is stored in <project folder>/SLiCAP.ini
 
 Configuration settings are imported as global (ini.<setting>)
@@ -24,7 +24,7 @@ from SLiCAP.__init__ import __version__ as INSTALLVERSION
 def check_for_updates(timeout=3):
     """
     Contacts GitHub for the latest SLiCAP release, stores the result in the
-    main configuration file (~/SLiCAP/SLiCAP.ini), and returns it.
+    main configuration file (~/.SLiCAP/SLiCAP.ini), and returns it.
 
     Runs on demand only (GUI: Help > Check for updates); deliberately never
     on import, so importing SLiCAP is fast and works offline.
@@ -272,21 +272,84 @@ def _get_home_path():
     slicap_home  = expanduser("~").replace('\\', '/') + '/'
     return slicap_home
 
+def app_folder():
+    """The folder of the application files: ``~/.SLiCAP``.
+
+    It holds the main configuration, the GUI preferences, the cache of
+    the compiled libraries, the compiled system programs and the log
+    files. It is the same folder on every system (Anton, 2026-12-20). The
+    visible folder ``~/SLiCAP`` of earlier versions was REPLACED by it:
+    ``migrate_app_folder()`` moves its files. A per-system folder
+    (``%APPDATA%`` on Windows) was considered and REJECTED (2026-12-20):
+    one rule and one code path.
+    """
+    return os.path.join(expanduser("~"), ".SLiCAP")
+
 def main_config_path():
-    """Location of the MAIN configuration file: ~/SLiCAP/SLiCAP.ini.
+    """Location of the MAIN configuration file: ~/.SLiCAP/SLiCAP.ini.
 
     The main configuration lives in its own folder so it can never collide
     with a project's SLiCAP.ini (with the old location
     ~/SLiCAP.ini, a project in the home directory silently destroyed the
-    main configuration). A visible folder — not a hidden dot-folder — for
-    Windows friendliness. A pre-existing main configuration at the legacy
-    location is migrated automatically by _read_main_config().
+    main configuration). A main configuration at an earlier location
+    (~/SLiCAP.ini or ~/SLiCAP/SLiCAP.ini) is moved automatically by
+    _read_main_config().
     """
-    return os.path.join(expanduser("~"), "SLiCAP", "SLiCAP.ini")
+    return os.path.join(app_folder(), "SLiCAP.ini")
+
+def migrate_app_folder():
+    """Move the application files of earlier versions to ``app_folder()``.
+
+    Moved are the main configuration, the library cache, the compiled
+    programs, the crash log and ``~/SLiCAP_gui.ini``. A file is never
+    written over a file that is already in the new folder. The main
+    configuration is moved only when it has the sections of a main
+    configuration. The old folder ``~/SLiCAP`` is removed only when it is
+    empty afterwards: it may hold a project. Nothing is deleted
+    otherwise. Returns the list of the paths moved.
+    """
+    home = expanduser("~")
+    old = os.path.join(home, "SLiCAP")
+    new = app_folder()
+    items = [(os.path.join(old, name), os.path.join(new, name))
+             for name in ("SLiCAP.ini", "SLiCAP_libcache.pkl", "cache",
+                          "crash.log", "gui.log")]
+    items.append((os.path.join(home, "SLiCAP_gui.ini"),
+                  os.path.join(new, "SLiCAP_gui.ini")))
+    moved = []
+    for source, target in items:
+        if not os.path.exists(source) or os.path.exists(target):
+            continue
+        try:
+            if source.endswith("SLiCAP.ini") and not _is_main_config(source):
+                continue
+            os.makedirs(new, exist_ok=True)
+            shutil.move(source, target)
+            moved.append(target)
+        except (OSError, shutil.Error):
+            continue                  # another process was first, or no rights
+    try:
+        os.rmdir(old)
+    except OSError:
+        pass                          # not empty, or not there
+    if moved:
+        print("Application files moved to: " + new + "\n")
+    return moved
+
+def _is_main_config(path):
+    """True when the ini file at *path* has the sections of a main
+    configuration."""
+    probe = configparser.ConfigParser(strict=False)
+    try:
+        with open(path) as f:
+            probe.read_file(f)
+    except Exception:
+        return False
+    return probe.has_section("commands") or probe.has_section("installpaths")
 
 def _cwd_is_main_config_dir():
     """True when the current working directory is the main-configuration
-    folder (~/SLiCAP): a project there would collide with the main
+    folder (~/.SLiCAP): a project there would collide with the main
     SLiCAP.ini — the folder is reserved (found 2026-07-15 while closing
     the home-directory collision)."""
     return (os.path.abspath(os.getcwd())
@@ -328,7 +391,7 @@ def _read_project_config():
 
 def _migrate_legacy_main_config(path):
     """One-time migration of a MAIN configuration from the legacy location
-    ~/SLiCAP.ini to ~/SLiCAP/SLiCAP.ini (preserves hand-edited command
+    ~/SLiCAP.ini to the main configuration file (preserves hand-edited command
     paths). A legacy file WITHOUT main-config sections is a project file
     of a project living in the home directory — left untouched."""
     legacy = _get_home_path() + "SLiCAP.ini"
@@ -351,6 +414,7 @@ def _migrate_legacy_main_config(path):
 def _read_main_config():
     try:
         path = main_config_path()
+        migrate_app_folder()
         if not os.path.isfile(path):
             _migrate_legacy_main_config(path)
         if  os.path.isfile(path):
@@ -367,7 +431,7 @@ def _read_main_config():
 
 def _write_project_config(config_dict):
     if _cwd_is_main_config_dir():
-        # ~/SLiCAP/SLiCAP.ini is the MAIN configuration — never write a
+        # ~/.SLiCAP/SLiCAP.ini is the MAIN configuration — never write a
         # project configuration over it (see _cwd_is_main_config_dir)
         return
     with open("SLiCAP.ini", "w") as f:

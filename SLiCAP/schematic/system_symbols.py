@@ -74,11 +74,65 @@ def _default_text(value) -> str:
     return repr(value)
 
 
-def declaration(cls) -> dict:
+def sized(cls) -> bool:
+    """True for a class whose pins depend on a constructor parameter
+    (``size_param`` with ``inputs_for`` or ``outputs_for``): its symbol
+    is made for one value (Specs 2.7.2, 2.7.5)."""
+    return getattr(cls, "size_param", None) is not None
+
+
+def default_size(cls) -> int:
+    """The default of the size parameter of a sized class."""
+    return int(inspect.signature(cls.__init__).parameters[cls.size_param].default)
+
+
+def sized_name(cls, size) -> str:
+    """The name of the symbol of sized class *cls* for *size*:
+    ``float.Mux`` and 12 give ``float.Mux12``."""
+    from SLiCAP.system.libs import name_of
+    return "%s%d" % (name_of(cls), int(size))
+
+
+def sized_class_of(name, classes):
+    """The sized class among *classes* whose symbol *name* is, else None."""
+    from SLiCAP.system.libs import name_of
+    match = re.fullmatch(r"(.+?)(\d+)", name)
+    if match is None:
+        return None
+    for cls in classes:
+        if sized(cls) and name_of(cls) == match.group(1):
+            return cls
+    return None
+
+
+def size_side(cls) -> str:
+    """The side of the symbol that has the variable pins of sized class
+    *cls*: "out" when it has ``outputs_for`` (a demultiplexer), else "in"."""
+    return "out" if hasattr(cls, "outputs_for") else "in"
+
+
+def sized_pins(cls, size) -> tuple:
+    """The signal inputs and outputs of sized class *cls* for *size*."""
+    if size_side(cls) == "out":
+        return tuple(cls.inputs), cls.outputs_for(size)
+    return cls.inputs_for(size), tuple(cls.outputs)
+
+
+def symbol_size(symbol, cls) -> int:
+    """The value of the size parameter of *cls* that library *symbol*
+    was made for: its number of signal pins on the variable side."""
+    side = size_side(cls)
+    return len([p for p in symbol.nodes
+                if symbol.pin_dirs.get(p) == side
+                and symbol.pin_types.get(p) != CLOCK_TYPE])
+
+
+def declaration(cls, size=None) -> dict:
     """The declaration of function class *cls* as plain data: name,
     kind ("algebraic" or "clocked"), inputs, outputs, params
     ``[(name, default), ...]``, types ``{pin: dtype name}`` for EVERY
-    signal pin, float64 included, and rate. A symbol pin without a type
+    signal pin, float64 included, gaps (the inputs with an empty row above
+    them in the symbol) and rate. A symbol pin without a type
     entry is untyped (a port, a probe), a function pin never is. rate is
     True for a rate converter, which has the clock pins ci and co in
     place of cp (Specs 19.1)."""
@@ -90,13 +144,20 @@ def declaration(cls) -> dict:
     for p in list(inspect.signature(cls.__init__).parameters.values())[1:]:
         if p.kind in (p.VAR_POSITIONAL, p.VAR_KEYWORD):
             continue                        # the waveform parameters of Signal
+        if sized(cls) and p.name == cls.size_param:
+            continue                        # fixed by the symbol, not a block parameter
         params.append((p.name, _default_text(p.default)))
+    inputs, outputs = tuple(cls.inputs), tuple(cls.outputs)
+    if sized(cls):
+        inputs, outputs = sized_pins(
+            cls, default_size(cls) if size is None else size)
     types = {pin: np.dtype(cls.types.get(pin, np.float64)).name
-             for pin in tuple(cls.inputs) + tuple(cls.outputs)}
+             for pin in inputs + outputs}
     return {"name": name_of(cls), "kind": cls.kind,
-            "inputs": list(cls.inputs), "outputs": list(cls.outputs),
+            "inputs": list(inputs), "outputs": list(outputs),
             "params": params, "types": types,
             "rate": getattr(cls, "input_kernel", None) is not None,
+            "gaps": list(getattr(cls, "gap_before", ())),
             "doc": (inspect.getdoc(cls) or "").split("\n")[0]}
 
 
@@ -110,7 +171,7 @@ _MARK = 4                 # depth of the dynamic-input mark
 
 def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
               model=None, params_field="", description="", types=None,
-              names=(), extra=None, rate=False) -> str:
+              names=(), extra=None, rate=False, gaps=()) -> str:
     """The symbol file text of a block with the layout of Specs 9.5
     (Anton, 2026-11-17, decisions A and B): signal inputs on the left and
     outputs on the right, one row of 2 G per signal; for a clocked block
@@ -130,7 +191,13 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
     ports = inputs + outputs + clocks
     if controls:
         ports += [UPDATE_CLOCK] + controls
-    m = max(len(inputs), len(outputs), 1)
+    # the row of each input: a pin in *gaps* has one empty row above it
+    row, rows = {}, 0
+    for pin in inputs:
+        rows += 1 if pin in gaps and rows else 0
+        row[pin] = rows
+        rows += 1
+    m = max(rows, len(outputs), 1)
     hs = 2 * G * m + (2 * G if clocked else 0)          # the signal part
     total = hs + (2 * G if controls else 0)
     hh = total / 2
@@ -145,8 +212,9 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
         return "%g" % v
 
     pos = {}
-    for i, pin in enumerate(inputs):
-        pos[pin] = (-hw, top + G + 2 * G * i, -hw - STUB, top + G + 2 * G * i)
+    for pin in inputs:
+        y = top + G + 2 * G * row[pin]
+        pos[pin] = (-hw, y, -hw - STUB, y)
     for i, pin in enumerate(outputs):
         pos[pin] = (hw, top + G + 2 * G * i, hw + STUB, top + G + 2 * G * i)
     if rate:                      # the clock of each side on its own edge
@@ -199,14 +267,22 @@ def block_svg(name, inputs, outputs, clocked, controls=(), prefix=PREFIX,
                            names=names, extra=extra)
 
 
-def symbol_svg(cls) -> str:
-    """The symbol file text of function class *cls*."""
-    d = declaration(cls)
+def symbol_svg(cls, size=None) -> str:
+    """The symbol file text of function class *cls*. A sized class gets
+    the symbol for *size* (its default when None), named ``float.Mux12``
+    with the class as its model, so that the block runs the class."""
+    d = declaration(cls, size)
     description = "%s function: %s" % (d["kind"].capitalize(), d["doc"] or d["name"])
-    return block_svg(d["name"], d["inputs"], d["outputs"], d["kind"] == "clocked",
+    name, model = d["name"], None
+    if sized(cls):
+        size = default_size(cls) if size is None else int(size)
+        name = sized_name(cls, size)
+        model = "%s|0" % d["name"]
+        description += " (%d %sputs)" % (size, size_side(cls))
+    return block_svg(name, d["inputs"], d["outputs"], d["kind"] == "clocked",
                      params_field=";".join("%s|%s|1|1" % kv for kv in d["params"]),
                      description=description, types=d["types"],
-                     rate=d["rate"])
+                     rate=d["rate"], model=model, gaps=d["gaps"])
 
 
 def design_declaration(design) -> dict:
@@ -337,7 +413,7 @@ def is_current(symbol, cls) -> bool:
     """Whether library *symbol* still matches the declaration of *cls*:
     the same pins in the same order, the same types and parameter names."""
     from SLiCAP.system.libs import name_of
-    d = declaration(cls)
+    d = declaration(cls, symbol_size(symbol, cls) if sized(cls) else None)
     clocks = (list(RATE_CLOCKS) if d["rate"]
               else [CLOCK_PIN] if d["kind"] == "clocked" else [])
     ports = d["inputs"] + d["outputs"] + clocks

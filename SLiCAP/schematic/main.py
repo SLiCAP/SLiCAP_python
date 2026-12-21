@@ -147,7 +147,7 @@ def build_parser(prog: str | None = None) -> argparse.ArgumentParser:
     return parser
 
 
-GUI_LOG = "gui.log"           # in ~/SLiCAP: the output of a GUI without a console
+GUI_LOG = "gui.log"           # in ~/.SLiCAP: the output of a GUI without a console
 
 
 def streams_without_console() -> None:
@@ -156,11 +156,12 @@ def streams_without_console() -> None:
     sys.stdout and sys.stderr to None. faulthandler.enable() then raised
     at once, and SLiCAP did not start, without a message (Anton,
     2026-11-20, Windows 10 with Anaconda). The output goes to
-    ~/SLiCAP/gui.log instead, the crash report of faulthandler too. The
+    ~/.SLiCAP/gui.log instead, the crash report of faulthandler too. The
     file is new at every start. With a console nothing changes."""
     if sys.stdout is not None and sys.stderr is not None:
         return
-    folder = os.path.join(os.path.expanduser("~"), "SLiCAP")
+    import SLiCAP.SLiCAPconfigure as ini
+    folder = ini.app_folder()
     os.makedirs(folder, exist_ok=True)
     log = open(os.path.join(folder, GUI_LOG), "w", encoding="utf-8", buffering=1)
     if sys.stdout is None:
@@ -177,7 +178,7 @@ def main():
     from . import logfile
     # A crash inside Qt (a segmentation fault) kills the process without a
     # Python traceback. faulthandler writes the Python frames of every
-    # thread, at that moment, to ~/SLiCAP/crash.log, so a GUI started from
+    # thread, at that moment, to ~/.SLiCAP/crash.log, so a GUI started from
     # a launcher leaves WHERE the editor was (Anton, 2026-10-10: a segfault
     # while editing, also reported by a user on 6.1.0, left nothing to go
     # on; 2026-12-10: the report on stderr was lost for a GUI without a

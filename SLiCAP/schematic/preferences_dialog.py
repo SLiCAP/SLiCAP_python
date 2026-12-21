@@ -201,6 +201,9 @@ class PreferencesDialog(QDialog):
             ("Colour", "wire", "color", cbtn(style.WIRE_COLOR)),
             ("Width",  "wire", "width", fspin(style.WIRE_WIDTH, 0.2, 5.0)),
         ])
+        group(left, "Highlighted net or signal", [
+            ("Colour", "highlight", "color", cbtn(style.HIGHLIGHT_COLOR)),
+        ])
         group(left, "Net label", [
             ("Colour",    "net_label", "color",     cbtn(style.NET_LABEL_COLOR)),
             ("Font size", "net_label", "font_size", ispin(style.NET_LABEL_FONT_SIZE, 4, 32)),

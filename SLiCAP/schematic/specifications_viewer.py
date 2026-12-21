@@ -35,11 +35,9 @@ def _render_all_types_svg(specs, types):
     or the render fails."""
     try:
         import SLiCAP as sl
-        import SLiCAP.SLiCAPconfigure as ini
-        from .latex_label import render_latex_raw
+        from .latex_label import render_latex_raw, default_preamble_file
         ltx = sl.LaTeXformatter()
-        preamble = os.path.join(ini.latex_files, "preambuleSLiCAP.tex")
-        has_preamble = os.path.isfile(preamble)
+        has_preamble = bool(default_preamble_file())
         color = "myyellow" if has_preamble else None
         parts = []
         for t in types:
@@ -50,7 +48,6 @@ def _render_all_types_svg(specs, types):
             parts.append(r"\par\bigskip")
         svg, _err = render_latex_raw(
             "\n".join(parts),
-            preamble_path=preamble if has_preamble else "",
             max_width="50cm")
         return svg
     except Exception:

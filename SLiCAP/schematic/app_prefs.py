@@ -1,6 +1,6 @@
 """Application-level GUI preferences (SLNG.md "Design data panel" spec).
 
-Stored in the USER ini ``~/SLiCAP_gui.ini`` — these are application-level
+Stored in the USER ini ``~/.SLiCAP/SLiCAP_gui.ini`` — these are application-level
 panel settings (which object kinds the Design data panel shows, which
 directories / file types the Project panel shows), not per-project or
 per-document state. Edited through the File → Preferences… dialog; the
@@ -13,7 +13,9 @@ import configparser
 import json
 from pathlib import Path
 
-PREFS_PATH = Path.home() / "SLiCAP_gui.ini"
+import SLiCAP.SLiCAPconfigure as _ini
+
+PREFS_PATH = Path(_ini.app_folder()) / "SLiCAP_gui.ini"
 
 # Design data panel: stored as EXCLUSIONS (Anton live finding 2026-07-12:
 # an inclusion list saved earlier hides every kind curated later — the
@@ -47,6 +49,7 @@ def _read() -> configparser.ConfigParser:
 
 
 def _write(cfg: configparser.ConfigParser) -> None:
+    Path(PREFS_PATH).parent.mkdir(parents=True, exist_ok=True)
     with open(PREFS_PATH, "w", encoding="utf-8") as fh:
         cfg.write(fh)
 
@@ -66,6 +69,49 @@ def _set_list(section: str, key: str, values: list[str]) -> None:
         cfg[section] = {}
     cfg[section][key] = ", ".join(values)
     _write(cfg)
+
+
+# ---- recent projects (File > Open recent project) ---------------------------
+
+RECENT_MAX = 10          # Anton, 2026-12-20
+
+
+def get_recent_projects() -> list[str]:
+    """The project folders last opened, the newest first. JSON, because a
+    path may hold a comma."""
+    cfg = _read()
+    try:
+        data = json.loads(cfg["recent"]["projects"])
+    except (KeyError, ValueError):
+        return []
+    if not isinstance(data, list):
+        return []
+    return [str(p) for p in data][:RECENT_MAX]
+
+
+def _set_recent_projects(folders: list[str]) -> None:
+    cfg = _read()
+    if "recent" not in cfg:
+        cfg["recent"] = {}
+    cfg["recent"]["projects"] = json.dumps(folders[:RECENT_MAX])
+    _write(cfg)
+
+
+def add_recent_project(folder) -> None:
+    """Put *folder* first in the list. A folder that is in the list moves
+    to the front, so it is there once. The list keeps RECENT_MAX folders."""
+    folder = str(Path(folder).resolve())
+    others = [p for p in get_recent_projects() if p != folder]
+    _set_recent_projects([folder] + others)
+
+
+def remove_recent_project(folder) -> None:
+    """Take *folder* out of the list."""
+    _set_recent_projects([p for p in get_recent_projects() if p != str(folder)])
+
+
+def clear_recent_projects() -> None:
+    _set_recent_projects([])
 
 
 def get_visible_kinds() -> list[str]:

@@ -19,7 +19,7 @@ _logfile = None                  # currently open log file object, or None
 _log_path: "Path | None" = None  # its path, or None when logging to terminal only
 _opened: set = set()             # log paths already opened in this session
 _installed = False
-CRASH_LOG = "crash.log"          # in ~/SLiCAP: the report of a crash inside Qt
+CRASH_LOG = "crash.log"          # in ~/.SLiCAP: the report of a crash inside Qt
 _crash_file = None               # kept open for the life of the process
 
 
@@ -61,7 +61,7 @@ class _Tee:
 
 def enable_crash_report():
     """Let ``faulthandler`` write the report of a crash to
-    ``~/SLiCAP/crash.log``. Returns the path, or None when the file cannot
+    ``~/.SLiCAP/crash.log``. Returns the path, or None when the file cannot
     be opened.
 
     A crash inside Qt (a segmentation fault) kills the process without a
@@ -78,7 +78,8 @@ def enable_crash_report():
     is simpler."""
     global _crash_file
     import faulthandler
-    folder = Path.home() / "SLiCAP"
+    import SLiCAP.SLiCAPconfigure as ini
+    folder = Path(ini.app_folder())
     try:
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / CRASH_LOG

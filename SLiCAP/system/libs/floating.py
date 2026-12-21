@@ -25,8 +25,8 @@ from SLiCAP.SLiCAPmath import _ztransfer
 from SLiCAP.system import Algebraic, Clocked
 from SLiCAP.system.design import FilterResult, filter_pins
 
-__all__ = ["Add2", "Add3", "Add4", "Mul2", "Gain", "Clip", "Mul", "Div", "Mag",
-           "Atan", "SinSum", "Constant", "Signal", "WAVEFORMS", "Delay", "Bilin",
+__all__ = ["Add2", "Add3", "Add4", "Mul2", "Gain", "Clip", "Comparator", "Switch", "Router", "Mul", "Div", "Mag",
+           "Atan", "SinSum", "Constant", "Signal", "WAVEFORMS", "Delay", "Mux", "Demux", "Bilin",
            "Biquad", "FIR", "Downsample", "Upsample", "CordicIQ", "CordicMag",
            "NCO", "PhaseDetector", "Filter", "FilterUpdate"]
 
@@ -62,6 +62,22 @@ def clip_out(x, lo, hi):
     if x < lo:
         return lo
     return x
+
+
+def comparator_out(a, b):
+    return a >= b
+
+
+def switch_out(a, b, c):
+    if c:
+        return a
+    return b
+
+
+def router_out(x, c):
+    if c:
+        return x, 0.0
+    return 0.0, x
 
 
 def mul2_out(a, b):
@@ -251,8 +267,60 @@ class Clip(Algebraic):
         return (self.lo, self.hi)
 
 
+class Comparator(Algebraic):
+    """y = True when a >= b, else False. The output is a bool signal.
+
+    It decides at the tick where it fires. A crossing between two ticks
+    takes effect at the first tick after it (Specs 16.2).
+    """
+    inputs = ("a", "b")
+    outputs = ("y",)
+    types = {"y": np.bool_}
+    kernels = (comparator_out,)
+
+    def __init__(self):
+        super().__init__()
+        self.params = ()
+
+
+class Switch(Algebraic):
+    """y = a when the bool control c is True, y = b when it is False.
+
+    A multiplexer with two data inputs and a control input. The symbol
+    shows c apart from a and b.
+    """
+    inputs = ("a", "b", "c")
+    outputs = ("y",)
+    types = {"c": np.bool_}
+    gap_before = ("c",)                 # the symbol: extra space above c
+    kernels = (switch_out,)
+
+    def __init__(self):
+        super().__init__()
+        self.params = ()
+
+
+class Router(Algebraic):
+    """a = x and b = 0 when the bool control c is True, a = 0 and b = x
+    when it is False.
+
+    The reverse of ``Switch``: one input, two outputs. The output that is
+    not selected is 0. The symbol shows c apart from x.
+    """
+    inputs = ("x", "c")
+    outputs = ("a", "b")
+    types = {"c": np.bool_}
+    gap_before = ("c",)                 # the symbol: extra space above c
+    kernels = (router_out,)
+
+    def __init__(self):
+        super().__init__()
+        self.params = ()
+
+
 # ---------------------------------------------------------------------------
 # Sources
+
 # ---------------------------------------------------------------------------
 
 def constant_out(value):
@@ -628,7 +696,8 @@ class Delay(Clocked):
     """Delay of d cycles of its domain, a shift register.
 
     :param d: number of stages (>= 0). With d = 0 the output is the
-              input of the same tick, a direct output.
+              input of the same tick, a direct output, and it holds
+              until the next tick of the domain: a sample and hold.
     """
     inputs = ("x",)
     outputs = ("y",)
@@ -641,6 +710,138 @@ class Delay(Clocked):
         super().__init__(order=d)
         self.direct = {"y"} if d == 0 else set()
         self.params = (d,)
+
+
+def _mux_kernels(n):
+    """The kernels of an n-input multiplexer. The number of inputs is the
+    number of arguments of a kernel, so the kernels are written as source
+    text for this n and compiled here. They carry that text in
+    ``kernel_source``, which the tick program copies (``KernelSource``).
+    The state is the position of the selected input."""
+    ins = ", ".join("x%d" % i for i in range(n))
+    out = ["def mux%d_out(%s, state):" % (n, ins),
+           "    i = int(state[0])"]
+    for i in range(n - 1):
+        out += ["    if i == %d:" % i, "        return x%d" % i]
+    out += ["    return x%d" % (n - 1), ""]
+    upd = ["def mux%d_upd(%s, y, state):" % (n, ins),
+           "    if state[0] + 1.0 >= %d.0:" % n,
+           "        state[0] = 0.0",
+           "    else:",
+           "        state[0] = state[0] + 1.0", ""]
+    kernels = []
+    for lines, name in ((out, "mux%d_out" % n), (upd, "mux%d_upd" % n)):
+        text = "\n".join(lines)
+        namespace = {}
+        exec(compile(text, "<mux%d>" % n, "exec"), namespace)
+        fn = namespace[name]
+        fn.__module__ = __name__
+        fn.kernel_source = text
+        kernels.append(fn)
+    return tuple(kernels)
+
+
+class Mux(Clocked):
+    """Clocked multiplexer with n data inputs ``x0 ... x(n-1)``.
+
+    At each tick of its clock it passes the selected input to the output
+    and selects the next one, cyclically. Between two ticks the output
+    holds (Specs 2.7). The output is direct.
+
+    :param n: number of data inputs (>= 2). The pins depend on n.
+    :param start: the input passed at the first tick (0 ... n-1).
+
+    State: [position of the selected input].
+    """
+    inputs = ("x0", "x1")               # for n = 2; an instance has its own
+    outputs = ("y",)
+    #: the constructor parameter that fixes the pins, and the pins for a
+    #: value of it. The symbol is generated for one value (Specs 2.7.2).
+    size_param = "n"
+
+    @staticmethod
+    def inputs_for(n):
+        return tuple("x%d" % i for i in range(int(n)))
+
+    def __init__(self, n=2, start=0):
+        n, start = int(n), int(start)
+        if n < 2:
+            raise ValueError("Mux: n must be >= 2")
+        if not 0 <= start < n:
+            raise ValueError("Mux: start must be in 0 ... %d" % (n - 1))
+        super().__init__(order=1)
+        self.n = n
+        self.inputs = self.inputs_for(n)
+        self.kernels = _mux_kernels(n)
+        self.params = ()
+        self.direct = {"y"}
+        self.state[0] = float(start)
+
+
+def _demux_kernels(n):
+    """The kernels of an n-output demultiplexer, written as source text
+    for this n like the kernels of ``Mux``. The state is the position of
+    the selected output, followed by the n held output values."""
+    outs = ", ".join("y%d" % i for i in range(n))
+    sel = ["    i = int(state[0])",
+           "    return (" + ", ".join(
+               "x if i == %d else state[%d]" % (k, k + 1) for k in range(n)) + ")"]
+    out = ["def demux%d_out(x, state):" % n] + sel + [""]
+    upd = ["def demux%d_upd(x, %s, state):" % (n, outs),
+           "    i = int(state[0])",
+           "    state[i + 1] = x",
+           "    if state[0] + 1.0 >= %d.0:" % n,
+           "        state[0] = 0.0",
+           "    else:",
+           "        state[0] = state[0] + 1.0", ""]
+    kernels = []
+    for lines, name in ((out, "demux%d_out" % n), (upd, "demux%d_upd" % n)):
+        text = "\n".join(lines)
+        namespace = {}
+        exec(compile(text, "<demux%d>" % n, "exec"), namespace)
+        fn = namespace[name]
+        fn.__module__ = __name__
+        fn.kernel_source = text
+        kernels.append(fn)
+    return tuple(kernels)
+
+
+class Demux(Clocked):
+    """Clocked demultiplexer with n outputs ``y0 ... y(n-1)``.
+
+    At each tick of its clock it samples the input into the selected
+    output and selects the next output, cyclically. Every other output
+    holds its value (Specs 2.7.5). The outputs are direct. Before its
+    first sample an output is 0.
+
+    :param n: number of outputs (>= 2). The pins depend on n.
+    :param start: the output that takes the first sample (0 ... n-1).
+
+    State: [position of the selected output, held value of every output].
+    """
+    inputs = ("x",)
+    outputs = ("y0", "y1")              # for n = 2; an instance has its own
+    #: the constructor parameter that fixes the pins, and the outputs for
+    #: a value of it. The symbol is generated for one value.
+    size_param = "n"
+
+    @staticmethod
+    def outputs_for(n):
+        return tuple("y%d" % i for i in range(int(n)))
+
+    def __init__(self, n=2, start=0):
+        n, start = int(n), int(start)
+        if n < 2:
+            raise ValueError("Demux: n must be >= 2")
+        if not 0 <= start < n:
+            raise ValueError("Demux: start must be in 0 ... %d" % (n - 1))
+        super().__init__(order=n + 1)
+        self.n = n
+        self.outputs = self.outputs_for(n)
+        self.kernels = _demux_kernels(n)
+        self.params = ()
+        self.direct = set(self.outputs)
+        self.state[0] = float(start)
 
 
 class Bilin(Clocked):

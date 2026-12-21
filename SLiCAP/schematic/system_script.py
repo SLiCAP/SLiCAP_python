@@ -723,6 +723,8 @@ def _arguments(block, cls, params=(), scope="P"):
         raise ValueError("%s: the signal has no waveform yet; double-click the "
                          "symbol to define it" % block.name)
     parts = []
+    if symbols.sized(cls):                  # the pins fix it (Specs 2.7.2)
+        parts.append("%s=%d" % (cls.size_param, symbols.symbol_size(block.symbol, cls)))
     for key, value in block.params.items():
         if key.startswith("_"):
             continue

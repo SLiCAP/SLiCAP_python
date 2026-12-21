@@ -248,7 +248,7 @@ class AppPreferencesDialog(QDialog):
         fit_to_screen(self, self._scroll)
 
     def apply(self) -> None:
-        """Persist the choices to the user ini (~/SLiCAP_gui.ini)."""
+        """Persist the choices to the user ini (~/.SLiCAP/SLiCAP_gui.ini)."""
         app_prefs.set_color_scheme(self._scheme.currentText())
         app_prefs.apply_color_scheme()
         app_prefs.set_pardefs_preset(self._pardefs_preset.currentData())

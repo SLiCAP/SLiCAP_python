@@ -36,6 +36,7 @@ try:
     from SLiCAP.SLiCAPsystem import runSystem, runSpectrum, createIIR, createFIR, makeFilter
 except ImportError:
     pass
+from SLiCAP.SLiCAPexport import exportProject, exportClosure, listExportItems
 from SLiCAP.SLiCAPhtml import *
 from SLiCAP.SLiCAPhtml import _startHTML
 from SLiCAP.SLiCAPkicad import backAnnotateSchematic
@@ -264,7 +265,7 @@ def initProject(name, notebook=False, report_dirs=True, author=None):
 
     >>> import SLiCAP as sl 
     >>> # At the first run it will create a 'SLiCAP.ini' file in the SLiCAP 
-    >>> # home folder:  '~/SLiCAP/'. 
+    >>> # application folder:  '~/.SLiCAP/'. 
     >>> # To this end it searches for installed applications. 
     >>> # Under MSwindows this may take a while.
     >>> sl.initProject('my first SLiCAP project')

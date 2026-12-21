@@ -419,6 +419,7 @@ class SchematicScene(QGraphicsScene):
 
         self._undo_stack: list = []
         self._redo_stack: list = []
+        self._highlighted: list = []          # the wires of the highlighted net
         # Two named nets joined: the panel's dialog picks the name the net
         # keeps (window.CanvasPanel._ask_net_name). None headless: both
         # names stay and the netlister refuses the net. Never asked while
@@ -2109,6 +2110,7 @@ class SchematicScene(QGraphicsScene):
         """Clear scene and reset all state (for New / before Load)."""
         self._end_wire(commit=False)
         self._cancel_placement()
+        self._highlighted       = []     # the items go with the clear below
         self._vdrag_wire        = None
         self._vdrag_idx         = None
         self._vdrag_rb          = []
@@ -2137,6 +2139,7 @@ class SchematicScene(QGraphicsScene):
         """Push a pre-captured snapshot onto the undo stack."""
         if data is None:
             return
+        self.clear_highlight()            # an edit follows: the net may change
         self._undo_stack.append(data)
         if len(self._undo_stack) > 50:
             self._undo_stack.pop(0)
@@ -3283,6 +3286,7 @@ class SchematicScene(QGraphicsScene):
         else:
             raw = event.scenePos()
             if event.button() == Qt.LeftButton:
+                self.clear_highlight()
                 item = self.item_at(raw)
                 if (item is not None and item.isSelected()
                         and event.modifiers() & Qt.ControlModifier):
@@ -3323,6 +3327,9 @@ class SchematicScene(QGraphicsScene):
                 if isinstance(item, HyperlinkItem):
                     self._hyperlink_context_menu(item, event.screenPos())
                     return
+                if isinstance(item, WireItem):
+                    self._wire_context_menu(item, event.screenPos())
+                    return
             super().mousePressEvent(event)
 
     def _start_vertex_drag(self, wire: WireItem, v: int) -> None:
@@ -3360,6 +3367,48 @@ class SchematicScene(QGraphicsScene):
                     break
             if self._vdrag_pin_anchor is not None:
                 break
+
+    def _wire_context_menu(self, wire: WireItem, screen_pos) -> None:
+        """The menu of a right-click on a wire. It is the place for the
+        actions on a wire or its net: today the highlight (Anton,
+        2026-12-20)."""
+        from PySide6.QtWidgets import QMenu
+        from PySide6.QtCore import QPoint
+        word = "signal" if getattr(self, "sch_type", "slicap") == "system" else "net"
+        menu = QMenu()
+        highlight = menu.addAction("Highlight %s" % word)
+        clear = menu.addAction("Clear highlight")
+        clear.setEnabled(bool(self._highlighted))
+        chosen = menu.exec(QPoint(int(screen_pos.x()), int(screen_pos.y())))
+        if chosen is highlight:
+            self.highlight_net(wire)
+        elif chosen is clear:
+            self.clear_highlight()
+
+    def highlight_net(self, wire: WireItem) -> None:
+        """Draw the net (a signal in a system schematic) of *wire* in the
+        highlight colour, with a ring at each pin. The net is the one the
+        connectivity resolver gives (connectivity.net_members). Only one
+        net is highlighted: a new one replaces the old. The highlight is
+        not part of the document and not of an undo step."""
+        from .connectivity import net_members, _rpt
+        from .component_item import ComponentItem
+        self.clear_highlight()
+        comps = [i for i in self.items() if isinstance(i, ComponentItem)]
+        wires = [i for i in self.items() if isinstance(i, WireItem)
+                 and not getattr(i, "_preview", False)]
+        on_net, pins = net_members(comps, wires, wire)
+        pins = set(pins)
+        for w in on_net:
+            mine = [p for p in w.points if _rpt(p) in pins]
+            w.set_highlight(True, mine)
+        self._highlighted = list(on_net)
+
+    def clear_highlight(self) -> None:
+        """Remove the highlight of the net, if there is one."""
+        for w in self._highlighted:
+            w.set_highlight(False)
+        self._highlighted = []
 
     def _hyperlink_context_menu(self, item: HyperlinkItem, screen_pos) -> None:
         from PySide6.QtWidgets import QMenu
@@ -4329,6 +4378,8 @@ class SchematicView(QGraphicsView):
             scene._cancel_draw()
         elif scene._mode == _Mode.WIRING:
             scene.finish_wire()
+        elif scene._highlighted:
+            scene.clear_highlight()
         else:
             scene.cancel_placement()
 

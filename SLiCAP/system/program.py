@@ -56,7 +56,8 @@ def _disk_folder():
     """The folder of the compiled programs, made if it is not there. None
     when it cannot be made or written: the program is then compiled in
     memory only."""
-    folder = os.path.join(os.path.expanduser("~"), "SLiCAP", "cache")
+    import SLiCAP.SLiCAPconfigure as ini
+    folder = os.path.join(ini.app_folder(), "cache")
     try:
         os.makedirs(folder, exist_ok=True)
     except OSError:
@@ -143,7 +144,9 @@ class KernelSource:
             return fn.__name__
         self._done.add(key)
         try:
-            src = inspect.getsource(fn)
+            # A kernel made at run time, for a function whose number of
+            # pins is a parameter (float.Mux), carries its own source.
+            src = getattr(fn, "kernel_source", None) or inspect.getsource(fn)
         except (OSError, TypeError):
             raise ValueError(
                 "kernel %s.%s: source not available (a kernel must be a "

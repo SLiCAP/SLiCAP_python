@@ -2627,11 +2627,16 @@ class MainWindow(QMainWindow):
         for label, handler in (("New &project…",            self._on_new_project),
                                ("Select pro&ject folder…",  self._on_open_project),
                                ("Sa&ve project",            self._on_save_project),
+                               ("&Export project…",         self._on_export_project),
                                ("&Close project",           self._on_close_project)):
             act = QAction(label, self)
             act.triggered.connect(handler)
             act.setEnabled(not self._schematic_only)
             m.addAction(act)
+            if handler == self._on_open_project:
+                self._recent_menu = m.addMenu("Open &recent project")
+                self._recent_menu.setEnabled(not self._schematic_only)
+                self._recent_menu.aboutToShow.connect(self._fill_recent_menu)
         # Schematic actions: a schematic belongs to a project, so these are
         # hidden until a project is open (Anton, 2026-07-16) — in the
         # standalone schematic editor (schematic_only) they are the whole
@@ -3166,6 +3171,34 @@ class MainWindow(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.project_dir:
             self._open_project(dlg.project_dir)
 
+    def _fill_recent_menu(self) -> None:
+        """File > Open recent project: one entry per project folder of the
+        list in the GUI preferences, the newest first. An entry whose
+        folder is gone is greyed out."""
+        from . import app_prefs
+        menu = self._recent_menu
+        menu.clear()
+        folders = app_prefs.get_recent_projects()
+        for number, folder in enumerate(folders, start=1):
+            act = QAction("&%d  %s" % (number, folder) if number < 10
+                          else folder, self)
+            act.setEnabled((Path(folder) / "SLiCAP.ini").is_file())
+            act.triggered.connect(
+                lambda checked=False, f=folder: self._open_recent_project(f))
+            menu.addAction(act)
+        if not folders:
+            none = QAction("No recent projects", self)
+            none.setEnabled(False)
+            menu.addAction(none)
+        menu.addSeparator()
+        clear = QAction("&Clear list", self)
+        clear.setEnabled(bool(folders))
+        clear.triggered.connect(app_prefs.clear_recent_projects)
+        menu.addAction(clear)
+
+    def _open_recent_project(self, folder) -> None:
+        self._open_project(folder)
+
     def _on_open_project(self):
         folder = QFileDialog.getExistingDirectory(
             self, "Select SLiCAP Project Folder", os.getcwd())
@@ -3269,6 +3302,8 @@ class MainWindow(QMainWindow):
         self._refresh_file_menu()          # reveal the New/Open-schematic group
         if not self._canvas_docks:         # still on the welcome screen
             self._show_welcome()           # → schematic hints now apply
+        from . import app_prefs
+        app_prefs.add_recent_project(folder)
 
     # ── configuration-file watching ────────────────────────────────────────
     # The ini files are the source of truth; the loaded ini module is a
@@ -3525,6 +3560,44 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Save project",
                                     f"“{panel.panel_name()}” was not saved.")
                 return
+
+    def _on_export_project(self):
+        """File -> Export project...: the zip file of ProjectExportSpecs.md.
+        The dialog selects, SLiCAP.exportProject writes. Unsaved panels are
+        saved first, so the zip file holds what is on the screen."""
+        if self._project_panel is None or not self._project_panel._root:
+            QMessageBox.information(self, "Export project",
+                                    "Open a project first.")
+            return
+        if self._dirty_panels():
+            ret = QMessageBox.question(
+                self, "Export project",
+                "Some schematics have unsaved changes.\n"
+                "Save them before the export?",
+                QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel,
+                QMessageBox.Yes)
+            if ret == QMessageBox.Cancel:
+                return
+            if ret == QMessageBox.Yes:
+                self._on_save_project()
+                if self._dirty_panels():
+                    return
+        from .export_project_dialog import ExportProjectDialog
+        from SLiCAP.SLiCAPexport import exportProject
+        root = self._project_panel._root
+        dlg = ExportProjectDialog(root, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        try:
+            report = exportProject(dlg.zip_path(), dlg.selected_items(), root)
+        except Exception as exc:
+            QMessageBox.critical(self, "Export project failed", str(exc))
+            return
+        box = QMessageBox(QMessageBox.Information, "Export project",
+                          report[0], QMessageBox.Ok, self)
+        if len(report) > 1:
+            box.setDetailedText("\n".join(report[1:]))
+        box.exec()
 
     def _on_close_project(self):
         """Q10: back to the welcome state; the application stays open."""

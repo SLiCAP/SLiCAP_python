@@ -3,7 +3,6 @@ Dialog for placing or editing a LaTeX fragment on the schematic canvas.
 """
 from __future__ import annotations
 
-import configparser
 from pathlib import Path
 
 from PySide6.QtWidgets import (
@@ -17,32 +16,6 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QPixmap, QPainter
 from .sizing import chars
 from .code_editor import CodeEditor
-
-
-def _find_slicap_preamble() -> str:
-    try:
-        import importlib
-        sl = importlib.import_module("SLiCAP")
-        install_path = getattr(getattr(sl, "ini", None), "install_path", None)
-        if install_path:
-            c = Path(install_path) / "tex" / "preambuleSLiCAP.tex"
-            if c.exists():
-                return str(c)
-    except Exception:
-        pass
-    ini = Path.home() / "SLiCAP.ini"
-    if ini.exists():
-        try:
-            cfg = configparser.ConfigParser()
-            cfg.read(str(ini))
-            install_path = cfg.get("install", "installpath", fallback="")
-            if install_path:
-                c = Path(install_path) / "tex" / "preambuleSLiCAP.tex"
-                if c.exists():
-                    return str(c)
-        except Exception:
-            pass
-    return ""
 
 
 class LatexFragmentDialog(QDialog):
@@ -84,9 +57,9 @@ class LatexFragmentDialog(QDialog):
         # ── preamble row ──────────────────────────────────────────────────────
         prow = QHBoxLayout()
         prow.addWidget(QLabel("Preamble:"))
-        self._preamble_edit = QLineEdit(preamble_path or _find_slicap_preamble())
+        self._preamble_edit = QLineEdit(preamble_path)
         self._preamble_edit.setReadOnly(True)
-        self._preamble_edit.setPlaceholderText("(default: amsmath + amssymb)")
+        self._preamble_edit.setPlaceholderText("(default: SLiCAP preamble)")
         self._preamble_edit.setMinimumWidth(chars(self._preamble_edit, 40))
         browse_btn = QPushButton("Browse…")
         browse_btn.clicked.connect(self._browse_preamble)
@@ -118,8 +91,6 @@ class LatexFragmentDialog(QDialog):
                 self._snippet_combo.setEnabled(False)
             srow.addWidget(self._snippet_combo, stretch=1)
             outer.addLayout(srow)
-            if not self._preamble_edit.text():
-                self._preamble_edit.setText(_find_slicap_preamble())
 
         # ── code editor ───────────────────────────────────────────────────────
         self._code_edit = CodeEditor()

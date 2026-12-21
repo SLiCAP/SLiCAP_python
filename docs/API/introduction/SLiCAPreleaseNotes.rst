@@ -10,6 +10,84 @@ SLiCAP version 6.5 release notes
 Version 6.5 adds system-level modelling and analysis, and speeds up
 existing processes.
 
+Version 6.5.4
+-------------
+
+Additions
+~~~~~~~~~
+
+#. **A multiplexer, ``Mux``.** It has the data inputs ``x0`` to ``x(n-1)``,
+   the output ``y`` and the clock pin ``cp``. At each tick of its clock it
+   passes the selected input and selects the next one, cyclically. The
+   parameter ``start`` is the input passed at the first tick. The default
+   is 0. The output holds between two ticks. In the diagram, :guilabel:`Block…`
+   asks for the number of inputs ``n`` and makes the symbol ``float.Mux<n>``
+   for it. To change ``n``, place a new block. In a script, write
+   ``Mux(n, start)``.
+
+#. **A demultiplexer, ``Demux``.** It has the input ``x``, the outputs
+   ``y0`` to ``y(n-1)`` and the clock pin ``cp``. At each tick of its clock
+   it samples the input into the selected output and selects the next one,
+   cyclically. The other outputs hold their value. An output is 0 until it
+   has taken its first sample. The parameter ``start`` is the output that
+   takes the first sample. The default is 0. In the diagram,
+   :guilabel:`Block…` asks for the number of outputs ``n`` and makes the
+   symbol ``float.Demux<n>``. In a script, write ``Demux(n, start)``.
+
+#. **A comparator, ``Comparator``.** It has the inputs ``a`` and ``b`` and
+   the bool output ``y``. The output is True when ``a >= b``, else False.
+
+#. **A switch, ``Switch``.** It has the inputs ``a`` and ``b``, the bool
+   control input ``c`` and the output ``y``. The output is ``a`` when ``c``
+   is True and ``b`` when ``c`` is False. The symbol shows ``c`` apart from
+   ``a`` and ``b``. A float output cannot drive ``c``. Use a ``Comparator``
+   or another bool output.
+
+#. **A router, ``Router``.** It is the reverse of ``Switch``. It has the
+   input ``x``, the bool control input ``c`` and the outputs ``a`` and
+   ``b``. When ``c`` is True, ``a`` is ``x`` and ``b`` is 0. When ``c`` is
+   False, ``a`` is 0 and ``b`` is ``x``.
+
+#. **Highlight net or signal.** A right click on a wire opens a menu with
+   :guilabel:`Highlight net`. In a system schematic the item is
+   :guilabel:`Highlight signal`. The wires of the net are drawn in the
+   highlight colour, and each pin on the net gets a ring. Wires that carry
+   the same net label belong to the net. Esc, a click on the canvas or an
+   edit removes the highlight. :guilabel:`Clear highlight` in the menu does
+   the same. The colour is set in the schematic settings, group
+   :guilabel:`Highlighted net or signal`. The key is ``color`` in the
+   section ``[highlight]`` of the style file.
+
+#. **A sample and hold is ``Delay(0)``.** It copies its input at each tick of
+   its clock and holds the value until the next tick. The documentation of
+   ``Delay`` now says so. A separate sampler block was not added.
+
+#. **Open recent project.** The File menu has the item :guilabel:`Open
+   recent project`. It lists the last 10 project folders, the newest first.
+   A project that was opened again moves to the top. A folder that no longer
+   holds a project is greyed out. :guilabel:`Clear list` empties the list.
+   The list is in the section ``[recent]`` of ``SLiCAP_gui.ini``.
+
+Changes
+~~~~~~~
+
+#. **The application files are in ``~/.SLiCAP``.** The folder ``~/SLiCAP``
+   is no longer used. It held the main configuration ``SLiCAP.ini``, the
+   library cache, the compiled system programs, ``crash.log`` and
+   ``gui.log``. The GUI preferences ``SLiCAP_gui.ini`` were in the home
+   folder. All of these files are now in ``~/.SLiCAP``, on every operating
+   system. At the first start, SLiCAP moves the files from the old places.
+   It does not overwrite a file that is already in the new folder. It removes
+   ``~/SLiCAP`` only when that folder is empty after the move. A project in
+   ``~/SLiCAP`` is left where it is. A script or a note that names
+   ``~/SLiCAP/SLiCAP.ini`` must name ``~/.SLiCAP/SLiCAP.ini``.
+
+#. **A function can have a variable number of pins.** A class declares the
+   parameter that fixes its pins with ``size_param`` and the pins for a value
+   of it with ``inputs_for()``. The symbol is made for one value. The tick
+   program compiles the kernels of such a function like those of every other
+   function.
+
 Version 6.5.3
 -------------
 

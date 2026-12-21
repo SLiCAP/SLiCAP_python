@@ -275,6 +275,9 @@ class Style:
         self.WIRE_COLOR = self._c("wire", "color", "#000000")
         self.WIRE_WIDTH = self._f("wire", "width", 1.0)
 
+        # The highlighted net or signal (right-click on a wire)
+        self.HIGHLIGHT_COLOR = self._c("highlight", "color", "#ff8c00")
+
         # Net labels
         self.NET_LABEL_COLOR     = self._c("net_label", "color",     "#ff0000")
         self.NET_LABEL_FONT_SIZE = self._i("net_label", "font_size", 7)
@@ -492,7 +495,7 @@ def snap_pos(item, value):
 
 def dark_theme_active() -> bool:
     """True when the canvases must draw dark: the app preference 'colour
-    scheme' (~/SLiCAP_gui.ini) says 'dark', or says 'system' and the desktop
+    scheme' (~/.SLiCAP/SLiCAP_gui.ini) says 'dark', or says 'system' and the desktop
     reports a dark scheme through Qt's style hints. The preference decides
     first because a platform may not honour a requested scheme (the
     offscreen platform does not, 2026-09-27)."""

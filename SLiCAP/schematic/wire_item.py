@@ -11,6 +11,7 @@ from PySide6.QtGui import QPen, QBrush, QPainterPath, QPainterPathStroker, QPain
 from .config import (style_of, default_style, Z_WIRE, Z_NET_LABEL, SELECTION_COLOR,
                      SELECTION_MARGIN, selection_pen)
 
+_HIGHLIGHT_MARGIN = 4.0   # room for the double width and the pin rings
 _HIT_TOL          = 6.0   # click-to-wire tolerance in scene units
 _NET_LABEL_OFFSET = 3.0   # default y-offset above the first wire point
 
@@ -208,6 +209,11 @@ class WireItem(QGraphicsPathItem):
         # the trace. NOT the net-name label on the canvas: that is
         # display_name, the toggle of the name shown here
         self.plot_label: str = ""
+        # the highlight of the net or signal (scene.highlight_net): the
+        # wire is drawn in the highlight colour, with a ring at each pin
+        # position of the net that lies on it. Transient, never persisted.
+        self.highlighted: bool = False
+        self.highlight_pins: list = []
         self.net_locked: bool = False          # True when name is imposed by a port
         self._user_net_name: str | None = None # name saved before port override
         self._net_label: _NetLabel | None = None
@@ -305,6 +311,9 @@ class WireItem(QGraphicsPathItem):
         br = super().boundingRect()
         m = self._handle_size / 2.0
         br = br.adjusted(-m, -m, m, m)
+        if self.highlighted:
+            br = br.adjusted(-_HIGHLIGHT_MARGIN, -_HIGHLIGHT_MARGIN,
+                             _HIGHLIGHT_MARGIN, _HIGHLIGHT_MARGIN)
         for lbl in (self._net_label, self._dc_label):
             if lbl is not None and lbl.isVisible() and self.points:
                 br = br.united(lbl.mapRectToParent(lbl.boundingRect()))
@@ -318,6 +327,15 @@ class WireItem(QGraphicsPathItem):
                     abs(anchor.y() - lbl_pos.y()) + 2 * m,
                 ))
         return br
+
+    def set_highlight(self, on: bool, pins=()) -> None:
+        """Draw this wire as part of the highlighted net (or not), with a
+        ring at each of the *pins* (scene points) that lie on it. The
+        bounding rect grows with the highlight, so it is announced first."""
+        self.prepareGeometryChange()
+        self.highlighted = bool(on)
+        self.highlight_pins = [p for p in pins] if on else []
+        self.update()
 
     # ── hit testing ───────────────────────────────────────────────────────────
 
@@ -384,6 +402,16 @@ class WireItem(QGraphicsPathItem):
             pen = QPen(self.pen()); pen.setColor(SELECTION_COLOR)
             painter.save(); painter.setPen(pen)
             painter.drawPath(self.path())
+            painter.restore()
+        elif self.highlighted:
+            pen = QPen(self.pen())
+            pen.setColor(style_of(self).HIGHLIGHT_COLOR)
+            pen.setWidthF(self.pen().widthF() * 2.0)
+            painter.save(); painter.setPen(pen)
+            painter.drawPath(self.path())
+            painter.setBrush(Qt.NoBrush)
+            for pt in self.highlight_pins:
+                painter.drawEllipse(pt, 3.0, 3.0)
             painter.restore()
         else:
             super().paint(painter, clean_option, widget)

@@ -1460,7 +1460,7 @@ def _libraryCacheKey():
     return key
 
 def _libraryCachePath():
-    # Next to the main configuration file (~/SLiCAP/), following its
+    # Next to the main configuration file (~/.SLiCAP/), following its
     # location convention.
     return os.path.join(os.path.dirname(ini.main_config_path()),
                         "SLiCAP_libcache.pkl")

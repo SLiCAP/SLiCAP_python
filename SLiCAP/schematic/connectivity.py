@@ -216,3 +216,31 @@ def resolve_nets(
         _auto(r)
 
     return {k: root_name[uf.find(k)] for k in uf._p}
+
+
+def net_members(components: list, wires: list, wire) -> tuple:
+    """The wires and the component pins on the net of *wire*, as
+    ``(wires, pins)``. *pins* are the scene positions (rounded, as
+    ``_rpt`` gives them) of the pins on the net.
+
+    The net is the one ``resolve_nets`` gives: wires that touch, ports of
+    one name and wires that carry the same net label are one net. The
+    highlight asks the resolver, so it never disagrees with the netlist
+    about what a net is (Anton, 2026-12-20). A separate geometric search,
+    as ``canvas._wires_on_same_net`` has, was considered and REJECTED:
+    it misses the nets that are joined by name."""
+    if not wire.points:
+        return [wire], []
+    names = resolve_nets(components, wires)
+    name = names.get(_rpt(wire.points[0]))
+    if name is None:
+        return [wire], []
+    on_net = [w for w in wires
+              if w.points and names.get(_rpt(w.points[0])) == name]
+    pins = []
+    for comp in components:
+        for lx, ly in comp.pin_positions():
+            key = _rpt(comp.mapToScene(QPointF(lx, ly)))
+            if names.get(key) == name:
+                pins.append(key)
+    return on_net, pins
